@@ -1,0 +1,8 @@
+node_modules
+.next
+.pgdata
+storage
+.env
+.git
+playwright-report
+test-results

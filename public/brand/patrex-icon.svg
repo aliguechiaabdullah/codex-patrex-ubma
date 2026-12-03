@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" role="img" aria-label="Patrex">
+  <!-- Architectural stem -->
+  <rect x="4" y="4" width="6" height="24" fill="#0F172A" />
+  <!-- Floor-plan P wing with doorway cutout -->
+  <path d="M10 4H27V20H21.5V15H22V9H10V4Z" fill="#2563EB" />
+  <rect x="10" y="15" width="4.5" height="5" fill="#2563EB" />
+</svg>

@@ -1,0 +1,115 @@
+import { NextRequest, NextResponse } from "next/server";
+import { UrgencyLevel } from "@prisma/client";
+import { prisma } from "@/lib/prisma";
+import { getSessionUser } from "@/lib/auth";
+import { canManageMaintenance, canViewMaintenanceCosts } from "@/lib/permissions";
+import { saveUploadedFile } from "@/lib/storage";
+import { createMaintenanceTicket } from "@/lib/services/maintenance";
+
+export async function GET(req: NextRequest) {
+  const user = await getSessionUser();
+  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+  const scope = req.nextUrl.searchParams.get("scope") || "all";
+  const tickets = await prisma.maintenanceTicket.findMany({
+    where:
+      user.role === "STUDENT" || user.role === "TEACHER" || scope === "mine"
+        ? { reporterId: user.id }
+        : {},
+    include: {
+      room: {
+        select: {
+          id: true,
+          code: true,
+          name: true,
+          nameEn: true,
+          nameAr: true,
+          responsibleUnitId: true,
+          responsibleStaffId: true,
+          building: { select: { name: true } },
+        },
+      },
+      reporter: { select: { id: true, fullName: true, role: true } },
+      _count: { select: { affectedReservations: true } },
+    },
+    orderBy: { createdAt: "desc" },
+    take: 100,
+  });
+
+  const filtered =
+    user.role === "LAB_DIRECTOR"
+      ? tickets.filter(
+          (t) =>
+            t.reporterId === user.id ||
+            (user.unitId !== null && t.room.responsibleUnitId === user.unitId)
+        )
+      : tickets;
+
+  const sanitized = filtered.map((t) => {
+    const showCost = canViewMaintenanceCosts(user, t.room);
+    return {
+      ...t,
+      quoteAmount: showCost ? t.quoteAmount : null,
+      actualCost: showCost ? t.actualCost : null,
+      r7Decision: showCost ? t.r7Decision : null,
+      canManage: canManageMaintenance(user, t.room),
+      canViewCosts: showCost,
+    };
+  });
+
+  return NextResponse.json({ tickets: sanitized });
+}
+
+export async function POST(req: NextRequest) {
+  const user = await getSessionUser();
+  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+  const contentType = req.headers.get("content-type") || "";
+  let roomId = "";
+  let description = "";
+  let urgency: UrgencyLevel = "MEDIUM";
+  let photoPath: string | null = null;
+
+  if (contentType.includes("multipart/form-data")) {
+    const form = await req.formData();
+    roomId = String(form.get("roomId") || "");
+    description = String(form.get("description") || "").trim();
+    const urgStr = String(form.get("urgency") || "MEDIUM") as UrgencyLevel;
+    if (["LOW", "MEDIUM", "HIGH", "CRITICAL"].includes(urgStr)) urgency = urgStr;
+
+    const file = form.get("photo");
+    if (file && file instanceof File && file.size > 0) {
+      const arrayBuf = await file.arrayBuffer();
+      const saved = await saveUploadedFile("maintenance", file.name, Buffer.from(arrayBuf));
+      photoPath = saved.storagePath;
+    }
+  } else {
+    const body = await req.json().catch(() => null);
+    if (!body) return NextResponse.json({ error: "Invalid request" }, { status: 400 });
+    roomId = String(body.roomId || "");
+    description = String(body.description || "").trim();
+    if (["LOW", "MEDIUM", "HIGH", "CRITICAL"].includes(body.urgency)) {
+      urgency = body.urgency;
+    }
+  }
+
+  if (!roomId || description.length < 3) {
+    return NextResponse.json(
+      { error: "Room and description (min 3 chars) are required" },
+      { status: 400 }
+    );
+  }
+
+  const result = await createMaintenanceTicket(user, {
+    roomId,
+    description,
+    urgency,
+    photoPath,
+  });
+
+  if (!result.ok) {
+    return NextResponse.json({ error: "Failed", messageKey: result.messageKey }, { status: result.status });
+  }
+
+  return NextResponse.json({ ticket: result.data }, { status: 201 });
+}

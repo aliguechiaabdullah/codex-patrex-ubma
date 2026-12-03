@@ -1,0 +1,56 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: patrex-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: patrex
+      POSTGRES_PASSWORD: patrex
+      POSTGRES_DB: patrex
+    ports:
+      - "5432:5432"
+    volumes:
+      - patrex_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U patrex -d patrex"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: patrex-mailpit
+    restart: unless-stopped
+    ports:
+      - "1025:1025"
+      - "8025:8025"
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: patrex-app
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+    environment:
+      DATABASE_URL: postgresql://patrex:patrex@postgres:5432/patrex?schema=public
+      SESSION_SECRET: ${SESSION_SECRET:-patrex-docker-dev-session-secret-change-me}
+      ENABLE_DEMO_ACCOUNTS: ${ENABLE_DEMO_ACCOUNTS:-true}
+      STORAGE_DIR: /app/storage
+      SMTP_HOST: mailpit
+      SMTP_PORT: 1025
+      SMTP_FROM: patrex-noreply@patrex.local
+      MAIL_CATCHER_URL: http://localhost:8025
+      NEXT_PUBLIC_APP_URL: http://localhost:3000
+    ports:
+      - "3000:3000"
+    volumes:
+      - patrex_storage:/app/storage
+
+volumes:
+  patrex_pgdata:
+  patrex_storage:

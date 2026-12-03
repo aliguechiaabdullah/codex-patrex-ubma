@@ -1,0 +1,587 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  STUDENT
+  TEACHER
+  ATS_STAFF
+  DEPT_HEAD
+  FACULTY
+  RECTORATE
+  LAB_DIRECTOR
+}
+
+enum UnitType {
+  DEPARTMENT
+  LAB
+  SERVICE
+  FACULTY_ADMIN
+  RECTORATE
+}
+
+enum RoomType {
+  AMPHITHEATER
+  TD_TP
+  TEACHING_LAB
+  MEETING_ROOM
+  VIDEOCONFERENCE
+  SPORTS_SPACE
+}
+
+enum RoomStatus {
+  AVAILABLE
+  MAINTENANCE
+  INACTIVE
+}
+
+enum RoomCondition {
+  EXCELLENT
+  GOOD
+  FAIR
+  POOR
+  CRITICAL
+}
+
+enum UsageType {
+  REGULAR_CLASS
+  EXAM
+  EVENT
+  MEETING
+  FREE_USE
+}
+
+enum ReservationStatus {
+  REQUESTED
+  CONFIRMED
+  REFUSED
+  CANCELLED
+}
+
+enum ArbitrationStatus {
+  NONE
+  PENDING
+  RESOLVED_DISPLACED
+  RESOLVED_REJECTED
+}
+
+enum UrgencyLevel {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum MaintenanceStatus {
+  REPORTED
+  SCHEDULED
+  IN_PROGRESS
+  ACCEPTED
+  CLOSED
+}
+
+enum ProviderType {
+  INTERNAL
+  EXTERNAL
+}
+
+enum R7Decision {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum PlanFileType {
+  PDF
+  DWG
+}
+
+enum ContractFrequency {
+  MONTHLY
+  QUARTERLY
+  BIANNUAL
+  ANNUAL
+}
+
+enum InspectionOutcome {
+  PASS
+  NEEDS_ATTENTION
+  FAIL
+}
+
+model University {
+  id        String    @id @default(cuid())
+  code      String    @unique
+  name      String
+  nameEn    String    @map("name_en")
+  nameAr    String    @map("name_ar")
+  city      String
+  faculties Faculty[]
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  @@map("universities")
+}
+
+model Faculty {
+  id               String               @id @default(cuid())
+  universityId     String               @map("university_id")
+  university       University           @relation(fields: [universityId], references: [id], onDelete: Cascade)
+  code             String               @unique
+  name             String
+  nameEn           String               @map("name_en")
+  nameAr           String               @map("name_ar")
+  units            OrganizationalUnit[]
+  buildings        Building[]
+  conditionReports ConditionReport[]
+  createdAt        DateTime             @default(now()) @map("created_at")
+
+  @@map("faculties")
+}
+
+model OrganizationalUnit {
+  id        String   @id @default(cuid())
+  facultyId String   @map("faculty_id")
+  faculty   Faculty  @relation(fields: [facultyId], references: [id], onDelete: Cascade)
+  code      String   @unique
+  name      String
+  nameEn    String   @map("name_en")
+  nameAr    String   @map("name_ar")
+  type      UnitType
+  users     User[]
+  rooms     Room[]
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("organizational_units")
+}
+
+model Building {
+  id               String             @id @default(cuid())
+  facultyId        String             @map("faculty_id")
+  faculty          Faculty            @relation(fields: [facultyId], references: [id], onDelete: Cascade)
+  code             String             @unique
+  name             String
+  nameEn           String             @map("name_en")
+  nameAr           String             @map("name_ar")
+  address          String?
+  constructionYear Int                @map("construction_year")
+  totalAreaSqm     Float              @map("total_area_sqm")
+  blocks           Block[]
+  rooms            Room[]
+  plans            PropertyPlan[]
+  findings         ConditionFinding[]
+  createdAt        DateTime           @default(now()) @map("created_at")
+
+  @@map("buildings")
+}
+
+model Block {
+  id         String   @id @default(cuid())
+  buildingId String   @map("building_id")
+  building   Building @relation(fields: [buildingId], references: [id], onDelete: Cascade)
+  code       String
+  name       String
+  floors     Floor[]
+  rooms      Room[]
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@unique([buildingId, code])
+  @@map("blocks")
+}
+
+model Floor {
+  id          String         @id @default(cuid())
+  blockId     String         @map("block_id")
+  block       Block          @relation(fields: [blockId], references: [id], onDelete: Cascade)
+  levelNumber Int            @map("level_number")
+  label       String
+  rooms       Room[]
+  plans       PropertyPlan[]
+  createdAt   DateTime       @default(now()) @map("created_at")
+
+  @@unique([blockId, levelNumber])
+  @@map("floors")
+}
+
+model User {
+  id                    String               @id @default(cuid())
+  email                 String               @unique
+  passwordHash          String               @map("password_hash")
+  fullName              String               @map("full_name")
+  fullNameAr            String?              @map("full_name_ar")
+  role                  UserRole
+  unitId                String?              @map("unit_id")
+  unit                  OrganizationalUnit?  @relation(fields: [unitId], references: [id])
+  locale                String               @default("fr")
+  isActive              Boolean              @default(true) @map("is_active")
+  managedRooms          Room[]               @relation("RoomResponsibleStaff")
+  reservationsRequested Reservation[]        @relation("ReservationRequester")
+  reservationsDecided   Reservation[]        @relation("ReservationDecider")
+  reservationHistories  ReservationHistory[]
+  recurrenceSeries      RecurrenceSeries[]
+  reportedTickets       MaintenanceTicket[]  @relation("TicketReporter")
+  acceptedTickets       MaintenanceTicket[]  @relation("TicketAcceptor")
+  closedTickets         MaintenanceTicket[]  @relation("TicketCloser")
+  r7DecidedTickets      MaintenanceTicket[]  @relation("TicketR7Decider")
+  ticketTimelines       MaintenanceTimeline[]
+  uploadedPlans         PropertyPlan[]
+  conditionReports      ConditionReport[]
+  notifications         Notification[]
+  auditLogs             AuditLog[]
+  apiClients            ApiClient[]
+  settingsUpdated       SystemSettings[]
+  createdAt             DateTime             @default(now()) @map("created_at")
+  updatedAt             DateTime             @updatedAt @map("updated_at")
+
+  @@map("users")
+}
+
+model ApiClient {
+  id            String    @id @default(cuid())
+  name          String
+  systemCode    String    @map("system_code") // R2 or R6
+  keyHash       String    @unique @map("key_hash")
+  keyPrefix     String    @map("key_prefix")
+  defaultUserId String    @map("default_user_id")
+  defaultUser   User      @relation(fields: [defaultUserId], references: [id])
+  isActive      Boolean   @default(true) @map("is_active")
+  lastUsedAt    DateTime? @map("last_used_at")
+  createdAt     DateTime  @default(now()) @map("created_at")
+
+  @@map("api_clients")
+}
+
+model Room {
+  id                 String             @id @default(cuid())
+  code               String             @unique
+  name               String
+  nameEn             String             @map("name_en")
+  nameAr             String             @map("name_ar")
+  type               RoomType
+  buildingId         String             @map("building_id")
+  building           Building           @relation(fields: [buildingId], references: [id])
+  blockId            String             @map("block_id")
+  block              Block              @relation(fields: [blockId], references: [id])
+  floorId            String             @map("floor_id")
+  floor              Floor              @relation(fields: [floorId], references: [id])
+  normalCapacity     Int                @map("normal_capacity")
+  maxCapacity        Int                @map("max_capacity")
+  facilities         String[]
+  wheelchairAccess   Boolean            @default(false) @map("wheelchair_access")
+  freeUseEligible    Boolean            @default(false) @map("free_use_eligible")
+  responsibleUnitId  String             @map("responsible_unit_id")
+  responsibleUnit    OrganizationalUnit @relation(fields: [responsibleUnitId], references: [id])
+  responsibleStaffId String?            @map("responsible_staff_id")
+  responsibleStaff   User?              @relation("RoomResponsibleStaff", fields: [responsibleStaffId], references: [id])
+  status             RoomStatus         @default(AVAILABLE)
+  areaSqm            Float              @map("area_sqm")
+  constructionYear   Int                @map("construction_year")
+  condition          RoomCondition      @default(GOOD)
+  estimatedValue     Float              @map("estimated_value")
+  notes              String?
+  reservations       Reservation[]
+  recurrenceSeries   RecurrenceSeries[]
+  maintenanceTickets MaintenanceTicket[]
+  contractRooms      ContractRoom[]
+  inspections        ContractInspection[]
+  plans              PropertyPlan[]
+  findings           ConditionFinding[]
+  createdAt          DateTime           @default(now()) @map("created_at")
+  updatedAt          DateTime           @updatedAt @map("updated_at")
+
+  @@index([buildingId, type, status])
+  @@index([responsibleUnitId])
+  @@map("rooms")
+}
+
+model RecurrenceSeries {
+  id                String        @id @default(cuid())
+  roomId            String        @map("room_id")
+  room              Room          @relation(fields: [roomId], references: [id])
+  requesterId       String        @map("requester_id")
+  requester         User          @relation(fields: [requesterId], references: [id])
+  usageType         UsageType     @map("usage_type")
+  purpose           String
+  headcount         Int
+  requiredEquipment String[]      @map("required_equipment")
+  startDate         DateTime      @map("start_date")
+  endDate           DateTime      @map("end_date")
+  startTimeStr      String        @map("start_time_str")
+  endTimeStr        String        @map("end_time_str")
+  totalOccurrences  Int           @map("total_occurrences")
+  bookedCount       Int           @map("booked_count")
+  conflictCount     Int           @map("conflict_count")
+  conflictsJson     Json          @map("conflicts_json")
+  reservations      Reservation[]
+  createdAt         DateTime      @default(now()) @map("created_at")
+
+  @@map("recurrence_series")
+}
+
+model Reservation {
+  id                      String               @id @default(cuid())
+  referenceCode           String               @unique @map("reference_code")
+  roomId                  String               @map("room_id")
+  room                    Room                 @relation(fields: [roomId], references: [id])
+  requesterId             String               @map("requester_id")
+  requester               User                 @relation("ReservationRequester", fields: [requesterId], references: [id])
+  startTime               DateTime             @map("start_time") @db.Timestamptz(3)
+  endTime                 DateTime             @map("end_time") @db.Timestamptz(3)
+  purpose                 String
+  usageType               UsageType            @map("usage_type")
+  headcount               Int
+  requiredEquipment       String[]             @map("required_equipment")
+  status                  ReservationStatus    @default(REQUESTED)
+  arbitrationRequired     Boolean              @default(false) @map("arbitration_required")
+  arbitrationStatus       ArbitrationStatus    @default(NONE) @map("arbitration_status")
+  arbitrationScope        String?              @map("arbitration_scope")
+  arbitrationTargetId     String?              @map("arbitration_target_id")
+  displacedById           String?              @map("displaced_by_id")
+  affectedByMaintenanceId String?              @map("affected_by_maintenance_id")
+  affectedByMaintenance   MaintenanceTicket?   @relation("AffectedReservations", fields: [affectedByMaintenanceId], references: [id])
+  decisionReason          String?              @map("decision_reason")
+  decidedById             String?              @map("decided_by_id")
+  decidedBy               User?                @relation("ReservationDecider", fields: [decidedById], references: [id])
+  decidedAt               DateTime?            @map("decided_at")
+  qrToken                 String?              @unique @map("qr_token")
+  sourceSystem            String               @default("WEB") @map("source_system")
+  idempotencyKey          String?              @unique @map("idempotency_key")
+  recurrenceSeriesId      String?              @map("recurrence_series_id")
+  recurrenceSeries        RecurrenceSeries?    @relation(fields: [recurrenceSeriesId], references: [id])
+  histories               ReservationHistory[]
+  createdAt               DateTime             @default(now()) @map("created_at")
+  updatedAt               DateTime             @updatedAt @map("updated_at")
+
+  @@index([roomId, startTime, endTime])
+  @@index([requesterId, status])
+  @@index([status, arbitrationRequired])
+  @@map("reservations")
+}
+
+model ReservationHistory {
+  id            String             @id @default(cuid())
+  reservationId String             @map("reservation_id")
+  reservation   Reservation        @relation(fields: [reservationId], references: [id], onDelete: Cascade)
+  actorId       String?            @map("actor_id")
+  actor         User?              @relation(fields: [actorId], references: [id])
+  action        String
+  fromStatus    ReservationStatus? @map("from_status")
+  toStatus      ReservationStatus? @map("to_status")
+  note          String?
+  metadata      Json?
+  createdAt     DateTime           @default(now()) @map("created_at")
+
+  @@index([reservationId, createdAt])
+  @@map("reservation_histories")
+}
+
+model MaintenanceTicket {
+  id                   String                @id @default(cuid())
+  ticketNumber         String                @unique @map("ticket_number")
+  roomId               String                @map("room_id")
+  room                 Room                  @relation(fields: [roomId], references: [id])
+  reporterId           String                @map("reporter_id")
+  reporter             User                  @relation("TicketReporter", fields: [reporterId], references: [id])
+  description          String
+  urgency              UrgencyLevel          @default(MEDIUM)
+  photoPath            String?               @map("photo_path")
+  status               MaintenanceStatus     @default(REPORTED)
+  progressPercent      Int                   @default(0) @map("progress_percent")
+  scheduledStart       DateTime?             @map("scheduled_start") @db.Timestamptz(3)
+  scheduledEnd         DateTime?             @map("scheduled_end") @db.Timestamptz(3)
+  providerType         ProviderType?         @map("provider_type")
+  providerName         String?               @map("provider_name")
+  quoteAmount          Float?                @map("quote_amount")
+  quoteCurrency        String                @default("DZD") @map("quote_currency")
+  r7Decision           R7Decision            @default(PENDING) @map("r7_decision")
+  r7DecisionNote       String?               @map("r7_decision_note")
+  r7DecidedById        String?               @map("r7_decided_by_id")
+  r7DecidedBy          User?                 @relation("TicketR7Decider", fields: [r7DecidedById], references: [id])
+  r7DecidedAt          DateTime?             @map("r7_decided_at")
+  actualCost           Float?                @map("actual_cost")
+  acceptedById         String?               @map("accepted_by_id")
+  acceptedBy           User?                 @relation("TicketAcceptor", fields: [acceptedById], references: [id])
+  acceptedAt           DateTime?             @map("accepted_at")
+  closedById           String?               @map("closed_by_id")
+  closedBy             User?                 @relation("TicketCloser", fields: [closedById], references: [id])
+  closedAt             DateTime?             @map("closed_at")
+  timelines            MaintenanceTimeline[]
+  affectedReservations Reservation[]         @relation("AffectedReservations")
+  createdAt            DateTime              @default(now()) @map("created_at")
+  updatedAt            DateTime              @updatedAt @map("updated_at")
+
+  @@index([roomId, status])
+  @@index([scheduledStart, scheduledEnd])
+  @@map("maintenance_tickets")
+}
+
+model MaintenanceTimeline {
+  id              String            @id @default(cuid())
+  ticketId        String            @map("ticket_id")
+  ticket          MaintenanceTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  actorId         String?           @map("actor_id")
+  actor           User?             @relation(fields: [actorId], references: [id])
+  status          MaintenanceStatus
+  progressPercent Int               @map("progress_percent")
+  note            String
+  createdAt       DateTime          @default(now()) @map("created_at")
+
+  @@index([ticketId, createdAt])
+  @@map("maintenance_timelines")
+}
+
+model MaintenanceContract {
+  id                 String               @id @default(cuid())
+  contractCode       String               @unique @map("contract_code")
+  title              String
+  providerName       String               @map("provider_name")
+  providerContact    String               @map("provider_contact")
+  frequency          ContractFrequency
+  annualCost         Float                @map("annual_cost")
+  startDate          DateTime             @map("start_date")
+  endDate            DateTime             @map("end_date")
+  nextInspectionDate DateTime             @map("next_inspection_date")
+  reminderDaysBefore Int                  @default(14) @map("reminder_days_before")
+  lastReminderSentAt DateTime?            @map("last_reminder_sent_at")
+  isActive           Boolean              @default(true) @map("is_active")
+  rooms              ContractRoom[]
+  inspections        ContractInspection[]
+  createdAt          DateTime             @default(now()) @map("created_at")
+  updatedAt          DateTime             @updatedAt @map("updated_at")
+
+  @@map("maintenance_contracts")
+}
+
+model ContractRoom {
+  contractId String              @map("contract_id")
+  contract   MaintenanceContract @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  roomId     String              @map("room_id")
+  room       Room                @relation(fields: [roomId], references: [id], onDelete: Cascade)
+
+  @@id([contractId, roomId])
+  @@map("contract_rooms")
+}
+
+model ContractInspection {
+  id            String              @id @default(cuid())
+  contractId    String              @map("contract_id")
+  contract      MaintenanceContract @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  roomId        String?             @map("room_id")
+  room          Room?               @relation(fields: [roomId], references: [id])
+  inspectedAt   DateTime            @map("inspected_at")
+  inspectorName String              @map("inspector_name")
+  outcome       InspectionOutcome
+  notes         String
+  cost          Float?
+  createdAt     DateTime            @default(now()) @map("created_at")
+
+  @@map("contract_inspections")
+}
+
+model PropertyPlan {
+  id           String       @id @default(cuid())
+  buildingId   String?      @map("building_id")
+  building     Building?    @relation(fields: [buildingId], references: [id], onDelete: Cascade)
+  floorId      String?      @map("floor_id")
+  floor        Floor?       @relation(fields: [floorId], references: [id], onDelete: Cascade)
+  roomId       String?      @map("room_id")
+  room         Room?        @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  title        String
+  fileType     PlanFileType @map("file_type")
+  fileName     String       @map("file_name")
+  storagePath  String       @map("storage_path")
+  fileSize     Int          @map("file_size")
+  uploadedById String?      @map("uploaded_by_id")
+  uploadedBy   User?        @relation(fields: [uploadedById], references: [id])
+  createdAt    DateTime     @default(now()) @map("created_at")
+
+  @@map("property_plans")
+}
+
+model ConditionReport {
+  id          String             @id @default(cuid())
+  facultyId   String             @map("faculty_id")
+  faculty     Faculty            @relation(fields: [facultyId], references: [id])
+  year        Int
+  title       String
+  summary     String
+  status      String             @default("DRAFT")
+  totalBudget Float              @default(0) @map("total_budget")
+  createdById String?            @map("created_by_id")
+  createdBy   User?              @relation(fields: [createdById], references: [id])
+  findings    ConditionFinding[]
+  createdAt   DateTime           @default(now()) @map("created_at")
+  updatedAt   DateTime           @updatedAt @map("updated_at")
+
+  @@map("condition_reports")
+}
+
+model ConditionFinding {
+  id              String          @id @default(cuid())
+  reportId        String          @map("report_id")
+  report          ConditionReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  buildingId      String          @map("building_id")
+  building        Building        @relation(fields: [buildingId], references: [id])
+  roomId          String?         @map("room_id")
+  room            Room?           @relation(fields: [roomId], references: [id])
+  title           String
+  description     String
+  priority        UrgencyLevel
+  estimatedBudget Float           @map("estimated_budget")
+  status          String          @default("OPEN")
+  createdAt       DateTime        @default(now()) @map("created_at")
+
+  @@map("condition_findings")
+}
+
+model SystemSettings {
+  id                    Int      @id @default(1)
+  priorityOrder         String[] @map("priority_order")
+  autoApproveUsageTypes String[] @map("auto_approve_usage_types")
+  openingHour           String   @default("07:30") @map("opening_hour")
+  closingHour           String   @default("21:00") @map("closing_hour")
+  enforceOpeningHours   Boolean  @default(true) @map("enforce_opening_hours")
+  updatedById           String?  @map("updated_by_id")
+  updatedBy             User?    @relation(fields: [updatedById], references: [id])
+  updatedAt             DateTime @updatedAt @map("updated_at")
+
+  @@map("system_settings")
+}
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String   @map("user_id")
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      String
+  titleFr   String   @map("title_fr")
+  titleEn   String   @map("title_en")
+  titleAr   String   @map("title_ar")
+  bodyFr    String   @map("body_fr")
+  bodyEn    String   @map("body_en")
+  bodyAr    String   @map("body_ar")
+  linkUrl   String?  @map("link_url")
+  isRead    Boolean  @default(false) @map("is_read")
+  emailSent Boolean  @default(false) @map("email_sent")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([userId, isRead, createdAt])
+  @@map("notifications")
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorId    String?  @map("actor_id")
+  actor      User?    @relation(fields: [actorId], references: [id])
+  action     String
+  entityType String   @map("entity_type")
+  entityId   String   @map("entity_id")
+  details    Json?
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@index([entityType, entityId, createdAt])
+  @@map("audit_logs")
+}

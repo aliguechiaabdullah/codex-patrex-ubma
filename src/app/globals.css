@@ -1,0 +1,29 @@
+@import "tailwindcss";
+
+:root {
+  --patrex-navy: #0f172a;
+  --patrex-blue: #2563eb;
+  --patrex-bg: #f8fafc;
+  --patrex-surface: #ffffff;
+  --patrex-border: #e2e8f0;
+}
+
+body {
+  background-color: var(--patrex-bg);
+  color: var(--patrex-navy);
+  font-family: var(--font-geist-sans), "Noto Sans", "Noto Sans Arabic", system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Logical focus styles */
+:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+
+/* Keep technical identifiers LTR even in RTL mode */
+.ltr-code {
+  direction: ltr;
+  unicode-bidi: isolate;
+  display: inline-block;
+}

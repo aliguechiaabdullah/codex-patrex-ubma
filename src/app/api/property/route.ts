@@ -1,0 +1,72 @@
+import { NextResponse } from "next/server";
+import { prisma } from "@/lib/prisma";
+import { getSessionUser } from "@/lib/auth";
+import { canManageProperty, canViewProperty } from "@/lib/permissions";
+
+export async function GET() {
+  const user = await getSessionUser();
+  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  if (!canViewProperty(user)) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+
+  const [universities, plans, conditionReports] = await Promise.all([
+    prisma.university.findMany({
+      include: {
+        faculties: {
+          include: {
+            buildings: {
+              orderBy: { code: "asc" },
+              include: {
+                plans: true,
+                blocks: {
+                  orderBy: { code: "asc" },
+                  include: {
+                    floors: {
+                      orderBy: { levelNumber: "asc" },
+                      include: {
+                        plans: true,
+                        rooms: {
+                          orderBy: { code: "asc" },
+                          include: {
+                            responsibleUnit: { select: { id: true, code: true, name: true, nameEn: true, nameAr: true } },
+                            plans: true,
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    }),
+    prisma.propertyPlan.findMany({
+      include: {
+        building: { select: { code: true, name: true } },
+        room: { select: { code: true, name: true } },
+      },
+      orderBy: { createdAt: "desc" },
+    }),
+    prisma.conditionReport.findMany({
+      include: {
+        faculty: { select: { name: true, code: true } },
+        findings: {
+          include: {
+            building: { select: { code: true, name: true } },
+            room: { select: { code: true, name: true } },
+          },
+          orderBy: { createdAt: "desc" },
+        },
+      },
+      orderBy: { year: "desc" },
+    }),
+  ]);
+
+  return NextResponse.json({
+    universities,
+    plans,
+    conditionReports,
+    canManage: canManageProperty(user),
+  });
+}
