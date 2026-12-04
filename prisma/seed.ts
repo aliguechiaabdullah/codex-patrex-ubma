@@ -1467,7 +1467,7 @@ export async function runSeed() {
 const isCli =
   typeof process !== "undefined" &&
   process.argv[1] &&
-  process.argv[1].replace(/\\/g, "/").includes("prisma/seed");
+  /\/prisma\/seed(\.(ts|js|mjs|cjs))?$/.test(process.argv[1].replace(/\\/g, "/"));
 
 if (isCli) {
   runSeed()
