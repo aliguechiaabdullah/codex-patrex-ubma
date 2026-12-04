@@ -39,9 +39,9 @@ interface RoomDetail {
   freeUseEligible: boolean;
   status: string;
   areaSqm: number;
-  constructionYear: number;
-  condition: string;
-  estimatedValue: number;
+  constructionYear: number | null;
+  condition: string | null;
+  estimatedValue: number | null;
   notes: string | null;
   canViewCosts: boolean;
   canEdit: boolean;
@@ -343,7 +343,7 @@ export function RoomDetailClient({ roomId, user }: { roomId: string; user?: Sess
             <span className="text-[#4B5563]">{t("prop.area")}</span>
             <span className="font-semibold text-[#111827] ltr-code">{room.areaSqm} m²</span>
             <span className="text-[#4B5563]">{t("prop.condition")}</span>
-            <span className="font-semibold text-[#111827]">{room.condition}</span>
+            <span className="font-semibold text-[#111827]">{room.condition ?? t("rep.missingData")}</span>
           </div>
           <div className="pt-3 border-t border-[#E2E5EA]">
             <div className="text-xs font-semibold text-[#4B5563] mb-2">{t("common.equipment")}</div>

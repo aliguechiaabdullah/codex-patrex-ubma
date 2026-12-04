@@ -4,6 +4,7 @@ import { Prisma, RoomCondition, RoomStatus, RoomType } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { canAllocateRoom, canCreateRoomInFaculty, canRequestUsageType } from "@/lib/permissions";
+import { rankRoomsByCapacityFit } from "@/lib/services/rooms";
 
 export async function GET(req: NextRequest) {
   const user = await getSessionUser();
@@ -135,7 +136,7 @@ export async function GET(req: NextRequest) {
     maintRoomIds = new Set(maintOverlaps.map((m) => m.roomId));
   }
 
-  const enriched = rooms
+  const filteredRooms = rooms
     .map((r) => {
       const slotStatus =
         r.status === "INACTIVE"
@@ -160,6 +161,8 @@ export async function GET(req: NextRequest) {
       };
     })
     .filter((r) => (!availableOnly ? true : r.slotAvailable));
+
+  const enriched = minCapacity > 0 ? rankRoomsByCapacityFit(filteredRooms, minCapacity) : filteredRooms;
 
   const buildingFilter =
     user.role === "FACULTY" || user.role === "ATS_STAFF"

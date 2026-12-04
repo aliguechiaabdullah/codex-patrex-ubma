@@ -15,6 +15,7 @@ import {
 } from "../permissions";
 import { createNotification } from "../notifications";
 import { emitPatrexEvent } from "../events";
+import { rankRoomsByCapacityFit } from "./rooms";
 
 export const CAMPUS_TIMEZONE = "Africa/Algiers";
 
@@ -88,15 +89,27 @@ export function getDateKeyInZone(date: Date, tz = CAMPUS_TIMEZONE): string {
 
 export async function getSystemSettings() {
   const existing = await prisma.systemSettings.findUnique({ where: { id: 1 } });
-  if (existing) return existing;
+  if (existing) {
+    // Ensure EXTERNAL_RENTAL sits below FREE_USE if priorityOrder omits it
+    if (!existing.priorityOrder.includes("EXTERNAL_RENTAL")) {
+      return prisma.systemSettings.update({
+        where: { id: 1 },
+        data: {
+          priorityOrder: [...existing.priorityOrder, "EXTERNAL_RENTAL"],
+        },
+      });
+    }
+    return existing;
+  }
   return prisma.systemSettings.create({
     data: {
       id: 1,
-      priorityOrder: ["REGULAR_CLASS", "EXAM", "EVENT", "MEETING", "FREE_USE"],
-      autoApproveUsageTypes: ["REGULAR_CLASS"],
+      priorityOrder: ["REGULAR_CLASS", "EXAM", "EVENT", "MEETING", "FREE_USE", "EXTERNAL_RENTAL"],
+      autoApproveUsageTypes: [],
       openingHour: "07:30",
       closingHour: "21:00",
       enforceOpeningHours: true,
+      underusedThresholdPercent: 30,
     },
   });
 }
@@ -114,6 +127,7 @@ export async function findCompatibleAlternatives(params: {
   endTime: Date;
   headcount: number;
   requiredEquipment: string[];
+  wheelchairAccess?: boolean;
   requesterRole: UserRole;
   limit?: number;
 }): Promise<AlternativeSlot[]> {
@@ -128,17 +142,18 @@ export async function findCompatibleAlternatives(params: {
       status: "AVAILABLE",
       responsibleUnitId: { not: null },
       maxCapacity: { gte: params.headcount },
+      ...(params.wheelchairAccess ? { wheelchairAccess: true } : {}),
       ...(params.requesterRole === "STUDENT" ? { freeUseEligible: true } : {}),
     },
     include: {
       building: { select: { name: true } },
     },
-    orderBy: [{ maxCapacity: "asc" }, { code: "asc" }],
   });
 
-  const matchingRooms = candidateRooms.filter((r) =>
+  const equipFiltered = candidateRooms.filter((r) =>
     params.requiredEquipment.every((eq) => r.facilities.includes(eq))
   );
+  const matchingRooms = rankRoomsByCapacityFit(equipFiltered, params.headcount);
 
   for (const room of matchingRooms) {
     if (alternatives.length >= 3) break;

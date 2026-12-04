@@ -45,7 +45,7 @@ export async function GET(req: NextRequest) {
             purpose: { type: "string", example: "Cours Algorithmique L2 (R2 Sync)" },
             usageType: {
               type: "string",
-              enum: ["REGULAR_CLASS", "EXAM", "EVENT", "MEETING", "FREE_USE"],
+              enum: ["REGULAR_CLASS", "EXAM", "EVENT", "MEETING", "FREE_USE", "EXTERNAL_RENTAL"],
             },
             headcount: { type: "integer", minimum: 1 },
             requiredEquipment: { type: "array", items: { type: "string" } },

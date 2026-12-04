@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { UrgencyLevel } from "@prisma/client";
+import { FindingCategory, UrgencyLevel } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { canManageProperty } from "@/lib/permissions";
@@ -11,6 +11,8 @@ const schema = z.object({
   roomId: z.string().nullable().optional(),
   title: z.string().min(3),
   description: z.string().min(3),
+  category: z.nativeEnum(FindingCategory).optional(),
+  isMajor: z.boolean().optional(),
   priority: z.nativeEnum(UrgencyLevel),
   estimatedBudget: z.number().nonnegative(),
 });
@@ -42,6 +44,8 @@ export async function POST(req: NextRequest) {
         roomId: parsed.data.roomId || null,
         title: parsed.data.title,
         description: parsed.data.description,
+        category: parsed.data.category ?? "OTHER",
+        isMajor: parsed.data.isMajor ?? (parsed.data.category === "SAFETY" || parsed.data.category === "ACCESSIBILITY"),
         priority: parsed.data.priority,
         estimatedBudget: parsed.data.estimatedBudget,
       },

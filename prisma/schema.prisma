@@ -54,6 +54,7 @@ enum UsageType {
   EVENT
   MEETING
   FREE_USE
+  EXTERNAL_RENTAL
 }
 
 enum ReservationStatus {
@@ -83,6 +84,32 @@ enum MaintenanceStatus {
   IN_PROGRESS
   ACCEPTED
   CLOSED
+}
+
+enum MaintenanceInterventionType {
+  CORRECTIVE
+  PREVENTIVE
+}
+
+enum TicketCategory {
+  SAFETY
+  ACCESSIBILITY
+  IT_NETWORK
+  ELECTRICAL
+  HVAC
+  PLUMBING
+  STRUCTURAL
+  EQUIPMENT
+  OTHER
+}
+
+enum FindingCategory {
+  SAFETY
+  ACCESSIBILITY
+  STRUCTURAL
+  MEP
+  ENERGY
+  OTHER
 }
 
 enum ProviderType {
@@ -139,6 +166,7 @@ model Faculty {
   buildings        Building[]
   rooms            Room[]
   conditionReports ConditionReport[]
+  scheduleExceptions RoomScheduleException[]
   createdAt        DateTime             @default(now()) @map("created_at")
 
   @@map("faculties")
@@ -177,6 +205,7 @@ model Building {
   rooms            Room[]
   plans            PropertyPlan[]
   findings         ConditionFinding[]
+  scheduleExceptions RoomScheduleException[]
   createdAt        DateTime           @default(now()) @map("created_at")
 
   @@map("buildings")
@@ -283,20 +312,25 @@ model Room {
   responsibleUnit    OrganizationalUnit? @relation(fields: [responsibleUnitId], references: [id])
   responsibleStaffId String?            @map("responsible_staff_id")
   responsibleStaff   User?              @relation("RoomResponsibleStaff", fields: [responsibleStaffId], references: [id])
-  status             RoomStatus         @default(AVAILABLE)
-  areaSqm            Float              @map("area_sqm")
-  constructionYear   Int                @map("construction_year")
-  condition          RoomCondition      @default(GOOD)
-  estimatedValue     Float              @map("estimated_value")
-  notes              String?
-  reservations       Reservation[]
-  recurrenceSeries   RecurrenceSeries[]
-  maintenanceTickets MaintenanceTicket[]
-  contractRooms      ContractRoom[]
-  inspections        ContractInspection[]
-  plans              PropertyPlan[]
-  findings           ConditionFinding[]
-  allocationHistories RoomAllocationHistory[]
+  status               RoomStatus              @default(AVAILABLE)
+  areaSqm              Float                   @map("area_sqm")
+  constructionYear     Int?                    @map("construction_year")
+  condition            RoomCondition?          @default(GOOD)
+  estimatedValue       Float?                  @map("estimated_value")
+  externalRentEligible Boolean                 @default(false) @map("external_rent_eligible")
+  hourlyRateDzd        Float?                  @map("hourly_rate_dzd")
+  notes                String?
+  reservations         Reservation[]
+  recurrenceSeries     RecurrenceSeries[]
+  maintenanceTickets   MaintenanceTicket[]
+  contractRooms        ContractRoom[]
+  inspections          ContractInspection[]
+  plans                PropertyPlan[]
+  findings             ConditionFinding[]
+  allocationHistories  RoomAllocationHistory[]
+  openingSchedules     RoomOpeningSchedule[]
+  scheduleExceptions   RoomScheduleException[]
+  externalWindows      ExternalRentalWindow[]
   createdAt          DateTime           @default(now()) @map("created_at")
   updatedAt          DateTime           @updatedAt @map("updated_at")
 
@@ -395,6 +429,8 @@ model MaintenanceTicket {
   reporterId           String                @map("reporter_id")
   reporter             User                  @relation("TicketReporter", fields: [reporterId], references: [id])
   description          String
+  interventionType     MaintenanceInterventionType @default(CORRECTIVE) @map("intervention_type")
+  category             TicketCategory              @default(OTHER)
   urgency              UrgencyLevel          @default(MEDIUM)
   photoPath            String?               @map("photo_path")
   status               MaintenanceStatus     @default(REPORTED)
@@ -538,6 +574,8 @@ model ConditionFinding {
   room            Room?           @relation(fields: [roomId], references: [id])
   title           String
   description     String
+  category        FindingCategory @default(OTHER)
+  isMajor         Boolean         @default(false) @map("is_major")
   priority        UrgencyLevel
   estimatedBudget Float           @map("estimated_budget")
   status          String          @default("OPEN")
@@ -547,17 +585,74 @@ model ConditionFinding {
 }
 
 model SystemSettings {
-  id                    Int      @id @default(1)
-  priorityOrder         String[] @map("priority_order")
-  autoApproveUsageTypes String[] @map("auto_approve_usage_types")
-  openingHour           String   @default("07:30") @map("opening_hour")
-  closingHour           String   @default("21:00") @map("closing_hour")
-  enforceOpeningHours   Boolean  @default(true) @map("enforce_opening_hours")
-  updatedById           String?  @map("updated_by_id")
-  updatedBy             User?    @relation(fields: [updatedById], references: [id])
-  updatedAt             DateTime @updatedAt @map("updated_at")
+  id                        Int      @id @default(1)
+  priorityOrder             String[] @map("priority_order")
+  autoApproveUsageTypes     String[] @map("auto_approve_usage_types")
+  openingHour               String   @default("07:30") @map("opening_hour")
+  closingHour               String   @default("21:00") @map("closing_hour")
+  enforceOpeningHours       Boolean  @default(true) @map("enforce_opening_hours")
+  underusedThresholdPercent Float    @default(30) @map("underused_threshold_percent")
+  updatedById               String?  @map("updated_by_id")
+  updatedBy                 User?    @relation(fields: [updatedById], references: [id])
+  updatedAt                 DateTime @updatedAt @map("updated_at")
 
   @@map("system_settings")
+}
+
+model RoomOpeningSchedule {
+  id        String   @id @default(cuid())
+  roomId    String   @map("room_id")
+  room      Room     @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  dayOfWeek Int      @map("day_of_week") // 0 = Sunday .. 6 = Saturday in Africa/Algiers
+  openTime  String   @map("open_time")
+  closeTime String   @map("close_time")
+  isClosed  Boolean  @default(false) @map("is_closed")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@unique([roomId, dayOfWeek])
+  @@map("room_opening_schedules")
+}
+
+model RoomScheduleException {
+  id         String    @id @default(cuid())
+  roomId     String?   @map("room_id")
+  room       Room?     @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  buildingId String?   @map("building_id")
+  building   Building? @relation(fields: [buildingId], references: [id], onDelete: Cascade)
+  facultyId  String?   @map("faculty_id")
+  faculty    Faculty?  @relation(fields: [facultyId], references: [id], onDelete: Cascade)
+  date       String    // YYYY-MM-DD in Africa/Algiers
+  isClosed   Boolean   @default(true) @map("is_closed")
+  openTime   String?   @map("open_time")
+  closeTime  String?   @map("close_time")
+  reason     String?
+  createdAt  DateTime  @default(now()) @map("created_at")
+
+  @@index([date, roomId, buildingId, facultyId])
+  @@map("room_schedule_exceptions")
+}
+
+model ExternalRentalWindow {
+  id        String   @id @default(cuid())
+  roomId    String   @map("room_id")
+  room      Room     @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  dayOfWeek Int      @map("day_of_week") // 0 = Sunday .. 6 = Saturday in Africa/Algiers
+  startTime String   @map("start_time")
+  endTime   String   @map("end_time")
+  isEnabled Boolean  @default(true) @map("is_enabled")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@unique([roomId, dayOfWeek, startTime, endTime])
+  @@map("external_rental_windows")
+}
+
+model RoomTypeTariff {
+  roomType      RoomType @id @map("room_type")
+  hourlyRateDzd Float?   @map("hourly_rate_dzd")
+  currency      String   @default("DZD")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  @@map("room_type_tariffs")
 }
 
 model Notification {

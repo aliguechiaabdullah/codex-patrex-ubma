@@ -1,8 +1,10 @@
 import crypto from "node:crypto";
 import {
+  MaintenanceInterventionType,
   MaintenanceStatus,
   ProviderType,
   R7Decision,
+  TicketCategory,
   UrgencyLevel,
 } from "@prisma/client";
 import { prisma } from "../prisma";
@@ -23,6 +25,8 @@ export async function createMaintenanceTicket(
     roomId: string;
     description: string;
     urgency: UrgencyLevel;
+    interventionType?: MaintenanceInterventionType;
+    category?: TicketCategory;
     photoPath?: string | null;
   }
 ) {
@@ -35,6 +39,9 @@ export async function createMaintenanceTicket(
     return { ok: false, status: 404, messageKey: "errors.roomNotFound" };
   }
 
+  const interventionType: MaintenanceInterventionType = input.interventionType ?? "CORRECTIVE";
+  const category: TicketCategory = input.category ?? "OTHER";
+
   const ticket = await prisma.$transaction(async (tx) => {
     const created = await tx.maintenanceTicket.create({
       data: {
@@ -43,6 +50,8 @@ export async function createMaintenanceTicket(
         reporterId: reporter.id,
         description: input.description,
         urgency: input.urgency,
+        interventionType,
+        category,
         photoPath: input.photoPath ?? null,
         status: "REPORTED",
         progressPercent: 0,

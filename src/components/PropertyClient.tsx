@@ -48,10 +48,10 @@ interface PropertyResponse {
               nameEn: string;
               nameAr: string;
               areaSqm: number;
-              constructionYear: number;
-              condition: string;
-              estimatedValue: number;
-              responsibleUnit: { code: string; name: string; nameEn: string; nameAr: string };
+              constructionYear: number | null;
+              condition: string | null;
+              estimatedValue: number | null;
+              responsibleUnit: { code: string; name: string; nameEn: string; nameAr: string } | null;
             }>;
           }>;
         }>;
@@ -77,6 +77,8 @@ interface PropertyResponse {
       id: string;
       title: string;
       description: string;
+      category?: string;
+      isMajor?: boolean;
       priority: string;
       estimatedBudget: number;
       status: string;
@@ -98,6 +100,8 @@ export function PropertyClient() {
 
   const [findingTitle, setFindingTitle] = useState("");
   const [findingDesc, setFindingDesc] = useState("");
+  const [findingCategory, setFindingCategory] = useState<"SAFETY" | "ACCESSIBILITY" | "STRUCTURAL" | "MEP" | "ENERGY" | "OTHER">("SAFETY");
+  const [findingIsMajor, setFindingIsMajor] = useState(true);
   const [findingPriority, setFindingPriority] = useState<"LOW" | "MEDIUM" | "HIGH" | "CRITICAL">(
     "HIGH"
   );
@@ -146,6 +150,8 @@ export function PropertyClient() {
         buildingId: planBuildingId,
         title: findingTitle,
         description: findingDesc,
+        category: findingCategory,
+        isMajor: findingIsMajor,
         priority: findingPriority,
         estimatedBudget: Number(findingBudget),
       }),
@@ -222,8 +228,10 @@ export function PropertyClient() {
                                       {pickName(rm)}
                                     </div>
                                     <div className="text-[11px] text-slate-500 mt-0.5 ltr-code">
-                                      {rm.areaSqm} m² · {rm.condition} ·{" "}
-                                      {(rm.estimatedValue / 1000000).toFixed(1)}M DZD
+                                      {rm.areaSqm} m² · {rm.condition ?? "N/A"} ·{" "}
+                                      {rm.estimatedValue !== null
+                                        ? `${(rm.estimatedValue / 1000000).toFixed(1)}M DZD`
+                                        : t("rep.missingData")}
                                     </div>
                                   </Link>
                                 ))}
@@ -321,8 +329,15 @@ export function PropertyClient() {
               <ul className="divide-y divide-slate-100">
                 {rep.findings.map((f) => (
                   <li key={f.id} className="py-2.5">
-                    <div className="flex items-center justify-between font-semibold text-slate-900">
-                      <span>{f.title}</span>
+                    <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-slate-900">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span>{f.title}</span>
+                        {(f.isMajor || f.category === "SAFETY" || f.category === "ACCESSIBILITY") && (
+                          <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 text-[10px] font-bold">
+                            {t(`findCat.${f.category || "SAFETY"}`)} · {t("prop.majorFinding")}
+                          </span>
+                        )}
+                      </div>
                       <span className="ltr-code text-slate-700">
                         {f.estimatedBudget.toLocaleString()} DZD
                       </span>
@@ -352,6 +367,32 @@ export function PropertyClient() {
                     placeholder="Description / travaux prioritaires..."
                     className={compactInputCls}
                   />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <select
+                      value={findingCategory}
+                      onChange={(e) =>
+                        setFindingCategory(
+                          e.target.value as "SAFETY" | "ACCESSIBILITY" | "STRUCTURAL" | "MEP" | "ENERGY" | "OTHER"
+                        )
+                      }
+                      className={compactInputCls}
+                    >
+                      {["SAFETY", "ACCESSIBILITY", "STRUCTURAL", "MEP", "ENERGY", "OTHER"].map((cat) => (
+                        <option key={cat} value={cat}>
+                          {t(`findCat.${cat}`)}
+                        </option>
+                      ))}
+                    </select>
+                    <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 px-2">
+                      <input
+                        type="checkbox"
+                        checked={findingIsMajor}
+                        onChange={(e) => setFindingIsMajor(e.target.checked)}
+                        className="rounded border-slate-300 text-[#B91C1C]"
+                      />
+                      <span>{t("prop.majorFinding")}</span>
+                    </label>
+                  </div>
                   <div className="grid grid-cols-2 gap-2">
                     <select
                       value={findingPriority}

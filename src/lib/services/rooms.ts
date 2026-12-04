@@ -2,6 +2,40 @@ import { prisma } from "../prisma";
 import { canAllocateRoom, type SessionUser } from "../permissions";
 import { emitPatrexEvent } from "../events";
 
+/**
+ * Capacity-fit ranking for room search (SA-03) and alternative room proposals (RE-03):
+ * 1. Rooms that fit within normalCapacity are preferred over rooms that only fit under maxCapacity.
+ * 2. Among normalCapacity fits, prefer the fewest spare seats (normalCapacity - headcount).
+ * 3. Among overflow fits (normalCapacity < headcount <= maxCapacity), prefer smallest overflow.
+ */
+export function rankRoomsByCapacityFit<
+  T extends { normalCapacity: number; maxCapacity: number; code: string }
+>(rooms: T[], headcount: number): T[] {
+  const hc = Math.max(1, headcount);
+  return [...rooms]
+    .filter((r) => r.maxCapacity >= hc)
+    .sort((a, b) => {
+      const aNormalFit = a.normalCapacity >= hc;
+      const bNormalFit = b.normalCapacity >= hc;
+      if (aNormalFit !== bNormalFit) return aNormalFit ? -1 : 1;
+
+      if (aNormalFit && bNormalFit) {
+        const spareA = a.normalCapacity - hc;
+        const spareB = b.normalCapacity - hc;
+        if (spareA !== spareB) return spareA - spareB;
+      } else {
+        const overflowA = hc - a.normalCapacity;
+        const overflowB = hc - b.normalCapacity;
+        if (overflowA !== overflowB) return overflowA - overflowB;
+        const maxSpareA = a.maxCapacity - hc;
+        const maxSpareB = b.maxCapacity - hc;
+        if (maxSpareA !== maxSpareB) return maxSpareA - maxSpareB;
+      }
+
+      return a.code.localeCompare(b.code);
+    });
+}
+
 export interface AllocateRoomResult {
   ok: boolean;
   status: number;

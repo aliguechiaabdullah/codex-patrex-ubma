@@ -16,6 +16,8 @@ interface TicketItem {
   id: string;
   ticketNumber: string;
   description: string;
+  interventionType?: string;
+  category?: string;
   urgency: string;
   status: string;
   progressPercent: number;
@@ -93,6 +95,16 @@ export function MaintenanceListClient({ userRole }: { userRole?: string }) {
                     {tk.ticketNumber}
                   </span>
                   <div className="flex flex-wrap items-center gap-1.5">
+                    {tk.interventionType && (
+                      <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[11px] font-semibold">
+                        {t(`maintType.${tk.interventionType}`)}
+                      </span>
+                    )}
+                    {tk.category && tk.category !== "OTHER" && (
+                      <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-800 text-[11px] font-semibold">
+                        {t(`maintCat.${tk.category}`)}
+                      </span>
+                    )}
                     <StatusBadge kind="urgency" value={tk.urgency} />
                     <StatusBadge kind="maintenance" value={tk.status} />
                   </div>

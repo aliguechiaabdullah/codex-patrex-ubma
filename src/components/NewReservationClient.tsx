@@ -186,7 +186,7 @@ export function NewReservationClient({ user }: { user: SessionUser }) {
   const usageOptions =
     user.role === "STUDENT"
       ? ["FREE_USE"]
-      : ["REGULAR_CLASS", "EXAM", "EVENT", "MEETING", "FREE_USE"];
+      : ["REGULAR_CLASS", "EXAM", "EVENT", "MEETING", "FREE_USE", "EXTERNAL_RENTAL"];
 
   return (
     <div className="max-w-3xl mx-auto space-y-6">

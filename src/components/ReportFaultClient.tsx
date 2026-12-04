@@ -28,6 +28,8 @@ export function ReportFaultClient() {
   const [roomId, setRoomId] = useState("");
   const [description, setDescription] = useState("");
   const [urgency, setUrgency] = useState<"LOW" | "MEDIUM" | "HIGH" | "CRITICAL">("HIGH");
+  const [category, setCategory] = useState("OTHER");
+  const [interventionType, setInterventionType] = useState<"CORRECTIVE" | "PREVENTIVE">("CORRECTIVE");
   const [photoFile, setPhotoFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -67,6 +69,8 @@ export function ReportFaultClient() {
     fd.append("roomId", roomId);
     fd.append("description", description);
     fd.append("urgency", urgency);
+    fd.append("category", category);
+    fd.append("interventionType", interventionType);
     if (photoFile) {
       fd.append("photo", photoFile);
     }
@@ -171,6 +175,40 @@ export function ReportFaultClient() {
               placeholder="Ex: Climatiseur en panne / Fuite d'eau..."
               className={inputCls}
             />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="fault-category" className={labelCls}>
+                {t("maint.category")}
+              </label>
+              <select
+                id="fault-category"
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+                className={selectCls}
+              >
+                {["SAFETY", "ACCESSIBILITY", "IT_NETWORK", "ELECTRICAL", "HVAC", "PLUMBING", "STRUCTURAL", "EQUIPMENT", "OTHER"].map((cat) => (
+                  <option key={cat} value={cat}>
+                    {t(`maintCat.${cat}`)}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="fault-itype" className={labelCls}>
+                {t("maint.interventionType")}
+              </label>
+              <select
+                id="fault-itype"
+                value={interventionType}
+                onChange={(e) => setInterventionType(e.target.value as "CORRECTIVE" | "PREVENTIVE")}
+                className={selectCls}
+              >
+                <option value="CORRECTIVE">{t("maintType.CORRECTIVE")}</option>
+                <option value="PREVENTIVE">{t("maintType.PREVENTIVE")}</option>
+              </select>
+            </div>
           </div>
 
           <div>

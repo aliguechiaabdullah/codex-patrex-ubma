@@ -128,6 +128,7 @@ export function canRequestUsageType(
   usageType: UsageType,
   room: {
     freeUseEligible: boolean;
+    externalRentEligible?: boolean;
     responsibleUnitId: string | null;
     facultyId?: string;
   },
@@ -149,6 +150,14 @@ export function canRequestUsageType(
       allowed: false,
       code: "ROOM_UNALLOCATED",
       reasonKey: "errors.roomUnallocated",
+    };
+  }
+
+  if (usageType === "EXTERNAL_RENTAL" && room.externalRentEligible === false) {
+    return {
+      allowed: false,
+      code: "FORBIDDEN_USAGE_TYPE",
+      reasonKey: "errors.roomNotExternalRentEligible",
     };
   }
 

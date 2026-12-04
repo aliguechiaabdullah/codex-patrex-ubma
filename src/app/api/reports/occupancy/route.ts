@@ -1,14 +1,23 @@
 import { NextRequest, NextResponse } from "next/server";
+import { RoomType } from "@prisma/client";
 import { getSessionUser } from "@/lib/auth";
 import { canViewReports } from "@/lib/permissions";
 import { normalizeLocale } from "@/lib/i18n/types";
 import {
+  computeCampusAnalyticsDashboard,
   computeMonthlyOccupancyReport,
-  computeRectorateAnalytics,
-  generateOccupancyCsv,
+  generateAnalyticsCsv,
   generateOccupancyPdf,
 } from "@/lib/services/reports";
-import { prisma } from "@/lib/prisma";
+
+const VALID_ROOM_TYPES = new Set<RoomType>([
+  "AMPHITHEATER",
+  "TD_TP",
+  "TEACHING_LAB",
+  "MEETING_ROOM",
+  "VIDEOCONFERENCE",
+  "SPORTS_SPACE",
+]);
 
 export async function GET(req: NextRequest) {
   const user = await getSessionUser();
@@ -16,82 +25,69 @@ export async function GET(req: NextRequest) {
   if (!canViewReports(user)) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
   const sp = req.nextUrl.searchParams;
-  const now = new Date();
-  const defaultMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
-  const month = sp.get("month") || defaultMonth;
+  if (user.role === "RECTORATE" && sp.get("roomId")) {
+    return NextResponse.json(
+      { error: "Forbidden: Rectorate analytics are aggregate only (room-level drilldown denied)" },
+      { status: 403 }
+    );
+  }
+
+  const preset = sp.get("preset") || "month";
+  const month = sp.get("month") || null;
+  const from = sp.get("from") || null;
+  const to = sp.get("to") || null;
+  const facultyId = sp.get("facultyId") || null;
   const buildingId = sp.get("buildingId") || null;
+  const rtRaw = sp.get("roomType");
+  const roomType = rtRaw && VALID_ROOM_TYPES.has(rtRaw as RoomType) ? (rtRaw as RoomType) : null;
+  const granRaw = sp.get("granularity");
+  const granularity = granRaw === "day" || granRaw === "week" ? granRaw : null;
   const format = sp.get("format") || "json";
   const locale = normalizeLocale(sp.get("locale") || user.locale);
 
-  if (user.role === "RECTORATE") {
-    const analytics = await computeRectorateAnalytics(month);
-    if (format === "json") {
-      return NextResponse.json({ role: "RECTORATE", analytics });
-    }
-    const report = await computeMonthlyOccupancyReport({
-      month,
-      buildingId,
-      includeUniversityAggregates: true,
-    });
-    if (format === "csv") {
-      const csv = generateOccupancyCsv(report, locale);
-      return new NextResponse(csv, {
-        status: 200,
-        headers: {
-          "Content-Type": "text/csv; charset=utf-8",
-          "Content-Disposition": `attachment; filename="ubma-patrex-occupancy-${month}-${locale}.csv"`,
-        },
-      });
-    }
-    if (format === "pdf") {
-      const pdfBuffer = await generateOccupancyPdf(report, locale);
-      return new NextResponse(new Uint8Array(pdfBuffer), {
-        status: 200,
-        headers: {
-          "Content-Type": "application/pdf",
-          "Content-Disposition": `attachment; filename="ubma-patrex-occupancy-${month}-${locale}.pdf"`,
-        },
-      });
-    }
-    return NextResponse.json({ role: "RECTORATE", analytics });
-  }
-
-  const facultyId =
-    user.role === "FACULTY" || user.role === "ATS_STAFF" ? user.facultyId || "__none__" : null;
-  const responsibleUnitId = user.role === "DEPT_HEAD" ? user.unitId || "__none__" : null;
-
-  const report = await computeMonthlyOccupancyReport({
+  const dashboard = await computeCampusAnalyticsDashboard({
+    user,
+    preset,
     month,
-    buildingId,
+    from,
+    to,
     facultyId,
-    responsibleUnitId,
+    buildingId,
+    roomType,
+    granularity,
   });
 
   if (format === "csv") {
-    const csv = generateOccupancyCsv(report, locale);
+    const csv = generateAnalyticsCsv(dashboard, locale);
     return new NextResponse(csv, {
       status: 200,
       headers: {
         "Content-Type": "text/csv; charset=utf-8",
-        "Content-Disposition": `attachment; filename="ubma-patrex-occupancy-${month}-${locale}.csv"`,
+        "Content-Disposition": `attachment; filename="ubma-patrex-analytics-${dashboard.range.fromDate}-to-${dashboard.range.toDate}-${locale}.csv"`,
       },
     });
   }
 
   if (format === "pdf") {
-    const pdfBuffer = await generateOccupancyPdf(report, locale);
+    const legacyReport = await computeMonthlyOccupancyReport({
+      month: dashboard.range.month,
+      buildingId,
+      facultyId:
+        user.role === "FACULTY" || user.role === "ATS_STAFF"
+          ? user.facultyId || "__none__"
+          : facultyId,
+      responsibleUnitId: user.role === "DEPT_HEAD" ? user.unitId || "__none__" : null,
+      includeUniversityAggregates: user.role === "RECTORATE",
+    });
+    const pdfBuffer = await generateOccupancyPdf(legacyReport, locale, dashboard);
     return new NextResponse(new Uint8Array(pdfBuffer), {
       status: 200,
       headers: {
         "Content-Type": "application/pdf",
-        "Content-Disposition": `attachment; filename="ubma-patrex-occupancy-${month}-${locale}.pdf"`,
+        "Content-Disposition": `attachment; filename="ubma-patrex-analytics-${dashboard.range.fromDate}-to-${dashboard.range.toDate}-${locale}.pdf"`,
       },
     });
   }
 
-  const buildings = await prisma.building.findMany({
-    where: facultyId ? { facultyId } : {},
-    orderBy: { code: "asc" },
-  });
-  return NextResponse.json({ report, buildings });
+  return NextResponse.json({ dashboard });
 }

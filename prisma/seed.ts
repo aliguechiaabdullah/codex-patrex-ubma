@@ -10,6 +10,8 @@ import {
   UsageType,
   UrgencyLevel,
   MaintenanceStatus,
+  MaintenanceInterventionType,
+  TicketCategory,
 } from "@prisma/client";
 import bcrypt from "bcryptjs";
 
@@ -53,6 +55,10 @@ export async function runSeed() {
     prisma.conditionReport.deleteMany(),
     prisma.propertyPlan.deleteMany(),
     prisma.roomAllocationHistory.deleteMany(),
+    prisma.externalRentalWindow.deleteMany(),
+    prisma.roomScheduleException.deleteMany(),
+    prisma.roomOpeningSchedule.deleteMany(),
+    prisma.roomTypeTariff.deleteMany(),
     prisma.room.deleteMany(),
     prisma.floor.deleteMany(),
     prisma.block.deleteMany(),
@@ -384,13 +390,26 @@ export async function runSeed() {
   await prisma.systemSettings.create({
     data: {
       id: 1,
-      priorityOrder: ["REGULAR_CLASS", "EXAM", "EVENT", "MEETING", "FREE_USE"],
+      priorityOrder: ["REGULAR_CLASS", "EXAM", "EVENT", "MEETING", "FREE_USE", "EXTERNAL_RENTAL"],
       autoApproveUsageTypes: [],
       openingHour: "07:30",
       closingHour: "21:00",
       enforceOpeningHours: true,
+      underusedThresholdPercent: 30,
       updatedById: rectorateUser.id,
     },
+  });
+
+  // Hourly tariff rates by room type (SPORTS_SPACE intentionally missing tariff to surface explicit missing-tariff handling)
+  await prisma.roomTypeTariff.createMany({
+    data: [
+      { roomType: "AMPHITHEATER", hourlyRateDzd: 6500 },
+      { roomType: "VIDEOCONFERENCE", hourlyRateDzd: 4500 },
+      { roomType: "TEACHING_LAB", hourlyRateDzd: 3500 },
+      { roomType: "MEETING_ROOM", hourlyRateDzd: 3000 },
+      { roomType: "TD_TP", hourlyRateDzd: 1800 },
+      { roomType: "SPORTS_SPACE", hourlyRateDzd: null },
+    ],
   });
 
   await Promise.all([
@@ -504,22 +523,23 @@ export async function runSeed() {
     unitId: string | null;
     staffId: string;
     status: RoomStatus;
-    condition: RoomCondition;
+    condition: RoomCondition | null;
     areaSqm: number;
-    year: number;
-    value: number;
+    year: number | null;
+    value: number | null;
+    externalRentEligible?: boolean;
   }
 
   const blueprints: RoomBlueprint[] = [
     // Building A (14 rooms)
-    { code: "AMPHI-A", name: "Amphithéâtre Ibn Khaldoun", nameEn: "Ibn Khaldoun Amphitheater", nameAr: "مدرج ابن خلدون", type: "AMPHITHEATER", bIdx: 0, fIdx: 0, normalCap: 180, maxCap: 220, facilities: ["projector", "sound_system", "ac", "wifi"], wheelchair: true, freeUse: false, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 320, year: 2004, value: 45000000 },
-    { code: "AMPHI-B", name: "Amphithéâtre Al-Khawarizmi", nameEn: "Al-Khawarizmi Amphitheater", nameAr: "مدرج الخوارزمي", type: "AMPHITHEATER", bIdx: 0, fIdx: 0, normalCap: 140, maxCap: 170, facilities: ["projector", "sound_system", "ac", "wifi"], wheelchair: true, freeUse: false, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 260, year: 2004, value: 38000000 },
+    { code: "AMPHI-A", name: "Amphithéâtre Ibn Khaldoun", nameEn: "Ibn Khaldoun Amphitheater", nameAr: "مدرج ابن خلدون", type: "AMPHITHEATER", bIdx: 0, fIdx: 0, normalCap: 180, maxCap: 220, facilities: ["projector", "sound_system", "ac", "wifi"], wheelchair: true, freeUse: false, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 320, year: 2004, value: 45000000, externalRentEligible: true },
+    { code: "AMPHI-B", name: "Amphithéâtre Al-Khawarizmi", nameEn: "Al-Khawarizmi Amphitheater", nameAr: "مدرج الخوارزمي", type: "AMPHITHEATER", bIdx: 0, fIdx: 0, normalCap: 140, maxCap: 170, facilities: ["projector", "sound_system", "ac", "wifi"], wheelchair: true, freeUse: false, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 260, year: 2004, value: 38000000, externalRentEligible: true },
     { code: "AMPHI-C", name: "Amphithéâtre Mécanique", nameEn: "Mechanics Amphitheater", nameAr: "مدرج الميكانيك", type: "AMPHITHEATER", bIdx: 0, fIdx: 0, normalCap: 120, maxCap: 150, facilities: ["projector", "sound_system", "wifi"], wheelchair: true, freeUse: false, unitId: unitMeca.id, staffId: atsMecaUser.id, status: "AVAILABLE", condition: "FAIR", areaSqm: 240, year: 2004, value: 32000000 },
     { code: "A1-101", name: "Salle TD A1-101", nameEn: "TD Room A1-101", nameAr: "قاعة الأعمال الموجهة A1-101", type: "TD_TP", bIdx: 0, fIdx: 1, normalCap: 40, maxCap: 48, facilities: ["projector", "whiteboard", "ac", "wifi"], wheelchair: true, freeUse: true, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 68, year: 2004, value: 8500000 },
     { code: "A1-102", name: "Salle TD A1-102", nameEn: "TD Room A1-102", nameAr: "قاعة الأعمال الموجهة A1-102", type: "TD_TP", bIdx: 0, fIdx: 1, normalCap: 40, maxCap: 46, facilities: ["projector", "whiteboard", "ac", "wifi"], wheelchair: true, freeUse: true, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 66, year: 2004, value: 8200000 },
     { code: "A1-103", name: "Salle TD A1-103", nameEn: "TD Room A1-103", nameAr: "قاعة الأعمال الموجهة A1-103", type: "TD_TP", bIdx: 0, fIdx: 1, normalCap: 42, maxCap: 50, facilities: ["projector", "whiteboard", "wifi"], wheelchair: false, freeUse: true, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 70, year: 2004, value: 8600000 },
     { code: "A1-104", name: "Salle TD A1-104", nameEn: "TD Room A1-104", nameAr: "قاعة الأعمال الموجهة A1-104", type: "TD_TP", bIdx: 0, fIdx: 1, normalCap: 40, maxCap: 45, facilities: ["projector", "whiteboard", "ac", "wifi"], wheelchair: true, freeUse: true, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 65, year: 2019, value: 9100000 },
-    { code: "A1-105", name: "Salle TD A1-105", nameEn: "TD Room A1-105", nameAr: "قاعة الأعمال الموجهة A1-105", type: "TD_TP", bIdx: 0, fIdx: 1, normalCap: 32, maxCap: 38, facilities: ["whiteboard", "wifi"], wheelchair: false, freeUse: true, unitId: unitMeca.id, staffId: atsMecaUser.id, status: "AVAILABLE", condition: "FAIR", areaSqm: 54, year: 2004, value: 6800000 },
+    { code: "A1-105", name: "Salle TD A1-105", nameEn: "TD Room A1-105", nameAr: "قاعة الأعمال الموجهة A1-105", type: "TD_TP", bIdx: 0, fIdx: 1, normalCap: 32, maxCap: 38, facilities: ["whiteboard", "wifi"], wheelchair: false, freeUse: true, unitId: unitMeca.id, staffId: atsMecaUser.id, status: "AVAILABLE", condition: "FAIR", areaSqm: 54, year: null, value: 6800000 },
     { code: "A2-201", name: "Salle TD A2-201", nameEn: "TD Room A2-201", nameAr: "قاعة الأعمال الموجهة A2-201", type: "TD_TP", bIdx: 0, fIdx: 2, normalCap: 40, maxCap: 48, facilities: ["projector", "whiteboard", "wifi"], wheelchair: false, freeUse: true, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 68, year: 2004, value: 8400000 },
     { code: "A2-202", name: "Salle TD A2-202", nameEn: "TD Room A2-202", nameAr: "قاعة الأعمال الموجهة A2-202", type: "TD_TP", bIdx: 0, fIdx: 2, normalCap: 35, maxCap: 40, facilities: ["projector", "whiteboard", "wifi"], wheelchair: false, freeUse: true, unitId: unitMeca.id, staffId: atsMecaUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 60, year: 2004, value: 7500000 },
     { code: "A2-203", name: "Salle TD A2-203", nameEn: "TD Room A2-203", nameAr: "قاعة الأعمال الموجهة A2-203", type: "TD_TP", bIdx: 0, fIdx: 2, normalCap: 30, maxCap: 36, facilities: ["whiteboard", "ac", "wifi"], wheelchair: false, freeUse: true, unitId: unitMeca.id, staffId: atsMecaUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 52, year: 2004, value: 6900000 },
@@ -544,24 +564,24 @@ export async function runSeed() {
     { code: "B2-106", name: "Salle Co-Working Étudiants", nameEn: "Student Co-Working Room", nameAr: "فضاء العمل التشاركي للطلبة", type: "TD_TP", bIdx: 1, fIdx: 2, normalCap: 36, maxCap: 44, facilities: ["projector", "whiteboard", "ac", "wifi"], wheelchair: false, freeUse: true, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 72, year: 2020, value: 9900000 },
 
     // Building C (12 rooms — includes 1 room in MAINTENANCE: C1-102, and unallocated faculty pool rooms)
-    { code: "C0-AUD", name: "Grand Auditorium Conférences", nameEn: "Main Conference Auditorium", nameAr: "قاعة المحاضرات الكبرى", type: "AMPHITHEATER", bIdx: 2, fIdx: 0, normalCap: 250, maxCap: 300, facilities: ["projector", "sound_system", "videoconf", "ac", "wifi"], wheelchair: true, freeUse: false, unitId: null, staffId: atsUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 410, year: 2018, value: 65000000 },
-    { code: "C0-VISIO1", name: "Salle Visioconférence Centrale", nameEn: "Central Videoconference Room", nameAr: "قاعة التحاضر عن بعد المركزية", type: "VIDEOCONFERENCE", bIdx: 2, fIdx: 0, normalCap: 45, maxCap: 55, facilities: ["projector", "videoconf", "sound_system", "ac", "wifi"], wheelchair: true, freeUse: false, unitId: null, staffId: atsUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 92, year: 2018, value: 21000000 },
+    { code: "C0-AUD", name: "Grand Auditorium Conférences", nameEn: "Main Conference Auditorium", nameAr: "قاعة المحاضرات الكبرى", type: "AMPHITHEATER", bIdx: 2, fIdx: 0, normalCap: 250, maxCap: 300, facilities: ["projector", "sound_system", "videoconf", "ac", "wifi"], wheelchair: true, freeUse: false, unitId: null, staffId: atsUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 410, year: 2018, value: 65000000, externalRentEligible: true },
+    { code: "C0-VISIO1", name: "Salle Visioconférence Centrale", nameEn: "Central Videoconference Room", nameAr: "قاعة التحاضر عن بعد المركزية", type: "VIDEOCONFERENCE", bIdx: 2, fIdx: 0, normalCap: 45, maxCap: 55, facilities: ["projector", "videoconf", "sound_system", "ac", "wifi"], wheelchair: true, freeUse: false, unitId: null, staffId: atsUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 92, year: 2018, value: 21000000, externalRentEligible: true },
     { code: "C0-VISIO2", name: "Salle Visioconférence Bilingue", nameEn: "Bilingual Videoconference Room", nameAr: "قاعة التحاضر عن بعد الثنائية", type: "VIDEOCONFERENCE", bIdx: 2, fIdx: 0, normalCap: 30, maxCap: 36, facilities: ["projector", "videoconf", "sound_system", "ac", "wifi"], wheelchair: true, freeUse: false, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 68, year: 2018, value: 16500000 },
-    { code: "C0-SPORT1", name: "Gymnase Polyvalent", nameEn: "Multi-Sport Hall", nameAr: "القاعة الرياضية متعددة التخصصات", type: "SPORTS_SPACE", bIdx: 2, fIdx: 0, normalCap: 80, maxCap: 120, facilities: ["sound_system", "wifi"], wheelchair: true, freeUse: true, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 620, year: 2018, value: 52000000 },
+    { code: "C0-SPORT1", name: "Gymnase Polyvalent", nameEn: "Multi-Sport Hall", nameAr: "القاعة الرياضية متعددة التخصصات", type: "SPORTS_SPACE", bIdx: 2, fIdx: 0, normalCap: 80, maxCap: 120, facilities: ["sound_system", "wifi"], wheelchair: true, freeUse: true, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 620, year: 2018, value: 52000000, externalRentEligible: true },
     { code: "C0-SPORT2", name: "Salle Arts Martiaux & Fitness", nameEn: "Fitness & Martial Arts Studio", nameAr: "قاعة اللياقة والفنون القتالية", type: "SPORTS_SPACE", bIdx: 2, fIdx: 0, normalCap: 35, maxCap: 45, facilities: ["sound_system", "ac", "wifi"], wheelchair: true, freeUse: true, unitId: unitMeca.id, staffId: atsMecaUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 190, year: 2019, value: 19000000 },
-    { code: "C1-101", name: "Salle Séminaires C1-101", nameEn: "Seminar Room C1-101", nameAr: "قاعة الندوات C1-101", type: "TD_TP", bIdx: 2, fIdx: 1, normalCap: 40, maxCap: 50, facilities: ["projector", "whiteboard", "ac", "wifi"], wheelchair: true, freeUse: true, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 76, year: 2018, value: 10500000 },
-    { code: "C1-102", name: "Salle Séminaires C1-102 (Clim)", nameEn: "Seminar Room C1-102 (HVAC)", nameAr: "قاعة الندوات C1-102 (صيانة)", type: "TD_TP", bIdx: 2, fIdx: 1, normalCap: 40, maxCap: 48, facilities: ["projector", "whiteboard", "ac", "wifi"], wheelchair: true, freeUse: false, unitId: unitMeca.id, staffId: atsUser.id, status: "MAINTENANCE", condition: "FAIR", areaSqm: 74, year: 2018, value: 9800000 },
+    { code: "C1-101", name: "Salle Séminaires C1-101", nameEn: "Seminar Room C1-101", nameAr: "قاعة الندوات C1-101", type: "TD_TP", bIdx: 2, fIdx: 1, normalCap: 40, maxCap: 50, facilities: ["projector", "whiteboard", "ac", "wifi"], wheelchair: true, freeUse: true, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 76, year: 2018, value: 10500000, externalRentEligible: true },
+    { code: "C1-102", name: "Salle Séminaires C1-102 (Clim)", nameEn: "Seminar Room C1-102 (HVAC)", nameAr: "قاعة الندوات C1-102 (صيانة)", type: "TD_TP", bIdx: 2, fIdx: 1, normalCap: 40, maxCap: 48, facilities: ["projector", "whiteboard", "ac", "wifi"], wheelchair: true, freeUse: false, unitId: unitMeca.id, staffId: atsUser.id, status: "MAINTENANCE", condition: "FAIR", areaSqm: 74, year: 2018, value: 9800000, externalRentEligible: true },
     { code: "C1-103", name: "Salle Soutenances Master", nameEn: "Master Defense Room", nameAr: "قاعة مناقشة مذكرات الماستر", type: "MEETING_ROOM", bIdx: 2, fIdx: 1, normalCap: 25, maxCap: 32, facilities: ["projector", "whiteboard", "ac", "sound_system", "wifi"], wheelchair: true, freeUse: false, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 58, year: 2018, value: 9200000 },
     { code: "C1-104", name: "Salle Soutenances Doctorat", nameEn: "PhD Defense Room", nameAr: "قاعة مناقشة أطروحات الدكتوراه", type: "MEETING_ROOM", bIdx: 2, fIdx: 1, normalCap: 35, maxCap: 44, facilities: ["projector", "videoconf", "sound_system", "ac", "wifi"], wheelchair: true, freeUse: false, unitId: null, staffId: atsUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 78, year: 2018, value: 14500000 },
     { code: "C1-201", name: "Salle Réunion Conseil Faculté", nameEn: "Faculty Council Meeting Room", nameAr: "قاعة اجتماعات مجلس الكلية", type: "MEETING_ROOM", bIdx: 2, fIdx: 2, normalCap: 30, maxCap: 38, facilities: ["projector", "videoconf", "ac", "whiteboard", "wifi"], wheelchair: false, freeUse: false, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 72, year: 2018, value: 13000000 },
-    { code: "C1-202", name: "Salle Commission Pédagogique", nameEn: "Pedagogical Committee Room", nameAr: "قاعة اللجنة البيداغوجية", type: "MEETING_ROOM", bIdx: 2, fIdx: 2, normalCap: 20, maxCap: 26, facilities: ["projector", "whiteboard", "ac", "wifi"], wheelchair: false, freeUse: false, unitId: null, staffId: atsUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 48, year: 2018, value: 7800000 },
+    { code: "C1-202", name: "Salle Commission Pédagogique", nameEn: "Pedagogical Committee Room", nameAr: "قاعة اللجنة البيداغوجية", type: "MEETING_ROOM", bIdx: 2, fIdx: 2, normalCap: 20, maxCap: 26, facilities: ["projector", "whiteboard", "ac", "wifi"], wheelchair: false, freeUse: false, unitId: null, staffId: atsUser.id, status: "AVAILABLE", condition: null, areaSqm: 48, year: 2018, value: null },
     { code: "C1-203", name: "Espace Incubateur & Clubs", nameEn: "Campus Incubator & Clubs Space", nameAr: "فضاء الحاضنة والنوادي العلمية", type: "MEETING_ROOM", bIdx: 2, fIdx: 2, normalCap: 40, maxCap: 50, facilities: ["projector", "whiteboard", "ac", "wifi"], wheelchair: false, freeUse: true, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 85, year: 2022, value: 12500000 },
 
     // Building D (Faculty B — Sciences: 4 rooms)
     { code: "D1-101", name: "Salle TD Mathématiques D1-101", nameEn: "Math TD Room D1-101", nameAr: "قاعة الرياضيات D1-101", type: "TD_TP", bIdx: 3, fIdx: 1, normalCap: 40, maxCap: 48, facilities: ["projector", "whiteboard", "ac", "wifi"], wheelchair: true, freeUse: true, unitId: unitMath.id, staffId: atsBUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 68, year: 2015, value: 9400000 },
     { code: "D1-102", name: "Salle Réunion Dép. Math", nameEn: "Math Dept Meeting Room D1-102", nameAr: "قاعة اجتماعات قسم الرياضيات D1-102", type: "MEETING_ROOM", bIdx: 3, fIdx: 1, normalCap: 20, maxCap: 25, facilities: ["projector", "whiteboard", "wifi"], wheelchair: true, freeUse: false, unitId: unitMath.id, staffId: atsBUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 44, year: 2015, value: 6500000 },
     { code: "D1-103", name: "Labo Physique Optique D1-103", nameEn: "Optics Physics Lab D1-103", nameAr: "مخبر الفيزياء البصرية D1-103", type: "TEACHING_LAB", bIdx: 3, fIdx: 1, normalCap: 24, maxCap: 28, facilities: ["lab_benches", "projector", "whiteboard", "wifi"], wheelchair: false, freeUse: false, unitId: unitPhys.id, staffId: atsBUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 70, year: 2015, value: 13200000 },
-    { code: "D2-201", name: "Amphi Sciences D2-201", nameEn: "Sciences Lecture Hall D2-201", nameAr: "مدرج العلوم D2-201", type: "AMPHITHEATER", bIdx: 3, fIdx: 2, normalCap: 150, maxCap: 180, facilities: ["projector", "sound_system", "ac", "wifi"], wheelchair: true, freeUse: false, unitId: null, staffId: atsBUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 280, year: 2015, value: 36000000 },
+    { code: "D2-201", name: "Amphi Sciences D2-201", nameEn: "Sciences Lecture Hall D2-201", nameAr: "مدرج العلوم D2-201", type: "AMPHITHEATER", bIdx: 3, fIdx: 2, normalCap: 150, maxCap: 180, facilities: ["projector", "sound_system", "ac", "wifi"], wheelchair: true, freeUse: false, unitId: null, staffId: atsBUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 280, year: 2015, value: 36000000, externalRentEligible: true },
   ];
 
   if (blueprints.length !== 44) {
@@ -595,10 +615,55 @@ export async function runSeed() {
         constructionYear: bp.year,
         condition: bp.condition,
         estimatedValue: bp.value,
+        externalRentEligible: bp.externalRentEligible ?? false,
       },
     });
     rooms.push(room);
+
+    // Seed per-room opening schedule: Sun-Thu 08:00-16:00 default, extended 08:00-18:00 on AMPHI-A / C0-AUD / C0-SPORT1
+    const closeTime = ["AMPHI-A", "C0-AUD", "C0-SPORT1"].includes(bp.code) ? "18:00" : "16:00";
+    await prisma.roomOpeningSchedule.createMany({
+      data: [0, 1, 2, 3, 4].map((dayOfWeek) => ({
+        roomId: room.id,
+        dayOfWeek,
+        openTime: "08:00",
+        closeTime,
+        isClosed: false,
+      })),
+    });
+
+    // Explicitly permit evening (16:00-20:00) & Saturday (09:00-17:00) external-rental windows ONLY on eligible rooms
+    if (bp.externalRentEligible) {
+      await prisma.externalRentalWindow.createMany({
+        data: [
+          ...[0, 1, 2, 3, 4].map((dayOfWeek) => ({
+            roomId: room.id,
+            dayOfWeek,
+            startTime: closeTime,
+            endTime: "20:00",
+            isEnabled: true,
+          })),
+          {
+            roomId: room.id,
+            dayOfWeek: 6, // Saturday
+            startTime: "09:00",
+            endTime: "17:00",
+            isEnabled: true,
+          },
+        ],
+      });
+    }
   }
+
+  // Dated schedule closure exception (demo national/campus holiday far ahead so current demo reservations remain unaffected)
+  await prisma.roomScheduleException.create({
+    data: {
+      facultyId: faculty.id,
+      date: algiersDateStr(15),
+      isClosed: true,
+      reason: "Journée Portes Ouvertes Campus — Suspension cours réguliers",
+    },
+  });
 
   // 7. Seed 10 Maintenance Tickets across all states
   const roomByCode = new Map(rooms.map((r) => [r.code, r]));
@@ -612,6 +677,8 @@ export async function runSeed() {
     roomCode: string;
     reporterId: string;
     desc: string;
+    interventionType: MaintenanceInterventionType;
+    category: TicketCategory;
     urgency: UrgencyLevel;
     status: MaintenanceStatus;
     progress: number;
@@ -623,26 +690,29 @@ export async function runSeed() {
     actual?: number;
     r7?: "PENDING" | "APPROVED" | "REJECTED";
   }> = [
-    { num: "TCK-2026-0001", roomCode: "B2-104", reporterId: teacherUser.id, desc: "Panne tableau électrique principal & climatisation serveur", urgency: "CRITICAL", status: "IN_PROGRESS", progress: 65, schedStart: new Date(`${algiersDateStr(-1)}T08:00:00+01:00`), schedEnd: new Date(`${algiersDateStr(2)}T18:00:00+01:00`), providerType: "EXTERNAL", providerName: "ElectroPro Annaba", quote: 145000, r7: "APPROVED" },
-    { num: "TCK-2026-0002", roomCode: "C1-102", reporterId: studentUser.id, desc: "Climatiseur central bruyant et fuite condensat", urgency: "HIGH", status: "IN_PROGRESS", progress: 45, schedStart: new Date(`${todayStr}T08:00:00+01:00`), schedEnd: new Date(`${algiersDateStr(1)}T17:00:00+01:00`), providerType: "EXTERNAL", providerName: "ClimTech Algérie", quote: 68000, r7: "APPROVED" },
-    { num: "TCK-2026-0003", roomCode: "AMPHI-A", reporterId: teacherUser.id, desc: "Lampe vidéoprojecteur faible — remplacement préventif", urgency: "MEDIUM", status: "REPORTED", progress: 0 },
-    { num: "TCK-2026-0004", roomCode: "A1-105", reporterId: teacherMecaUser.id, desc: "Serrure porte principale bloquée par intermittence", urgency: "HIGH", status: "REPORTED", progress: 0 },
-    { num: "TCK-2026-0005", roomCode: "B1-102", reporterId: studentUser.id, desc: "3 prises réseau murales non alimentées rangée B", urgency: "MEDIUM", status: "SCHEDULED", progress: 25, schedStart: new Date(`${algiersDateStr(3)}T09:00:00+01:00`), schedEnd: new Date(`${algiersDateStr(3)}T12:00:00+01:00`), providerType: "INTERNAL", providerName: "Équipe Réseau ATS", quote: 12000, r7: "PENDING" },
-    { num: "TCK-2026-0006", roomCode: "C0-SPORT1", reporterId: studentUser.id, desc: "Projecteur LED tribune Nord clignotant", urgency: "LOW", status: "SCHEDULED", progress: 20, schedStart: new Date(`${algiersDateStr(4)}T14:00:00+01:00`), schedEnd: new Date(`${algiersDateStr(4)}T17:00:00+01:00`), providerType: "INTERNAL", providerName: "Équipe Électricité ATS", quote: 18500, r7: "APPROVED" },
-    { num: "TCK-2026-0007", roomCode: "B1-204", reporterId: labDirectorUser.id, desc: "Onduleur rack GPU à calibrer", urgency: "HIGH", status: "ACCEPTED", progress: 100, schedStart: new Date(`${algiersDateStr(-3)}T09:00:00+01:00`), schedEnd: new Date(`${algiersDateStr(-3)}T13:00:00+01:00`), providerType: "EXTERNAL", providerName: "DataPower DZ", quote: 92000, actual: 89000, r7: "APPROVED" },
-    { num: "TCK-2026-0008", roomCode: "AMPHI-B", reporterId: teacherUser.id, desc: "Micro sans fil amphithéâtre grésille", urgency: "MEDIUM", status: "CLOSED", progress: 100, schedStart: new Date(`${algiersDateStr(-6)}T08:30:00+01:00`), schedEnd: new Date(`${algiersDateStr(-6)}T10:30:00+01:00`), providerType: "INTERNAL", providerName: "Atelier Audio ATS", quote: 15000, actual: 14200, r7: "APPROVED" },
-    { num: "TCK-2026-0009", roomCode: "A2-204", reporterId: teacherMecaUser.id, desc: "Store occultant fenêtre est détaché", urgency: "LOW", status: "CLOSED", progress: 100, schedStart: new Date(`${algiersDateStr(-5)}T13:00:00+01:00`), schedEnd: new Date(`${algiersDateStr(-5)}T15:00:00+01:00`), providerType: "INTERNAL", providerName: "Menuiserie Campus", quote: 8000, actual: 7500, r7: "APPROVED" },
-    { num: "TCK-2026-0010", roomCode: "C0-VISIO1", reporterId: facultyUser.id, desc: "Mise à jour firmware codec visioconférence", urgency: "MEDIUM", status: "CLOSED", progress: 100, schedStart: new Date(`${algiersDateStr(-4)}T10:00:00+01:00`), schedEnd: new Date(`${algiersDateStr(-4)}T12:00:00+01:00`), providerType: "EXTERNAL", providerName: "VisioNet Pro", quote: 32000, actual: 32000, r7: "APPROVED" },
+    { num: "TCK-2026-0001", roomCode: "B2-104", reporterId: teacherUser.id, desc: "Panne tableau électrique principal & climatisation serveur", interventionType: "CORRECTIVE", category: "SAFETY", urgency: "CRITICAL", status: "IN_PROGRESS", progress: 65, schedStart: new Date(`${algiersDateStr(-1)}T08:00:00+01:00`), schedEnd: new Date(`${algiersDateStr(2)}T18:00:00+01:00`), providerType: "EXTERNAL", providerName: "ElectroPro Annaba", quote: 145000, r7: "APPROVED" },
+    { num: "TCK-2026-0002", roomCode: "C1-102", reporterId: studentUser.id, desc: "Climatiseur central bruyant et fuite condensat", interventionType: "CORRECTIVE", category: "HVAC", urgency: "HIGH", status: "IN_PROGRESS", progress: 45, schedStart: new Date(`${todayStr}T08:00:00+01:00`), schedEnd: new Date(`${algiersDateStr(1)}T17:00:00+01:00`), providerType: "EXTERNAL", providerName: "ClimTech Algérie", quote: 68000, r7: "APPROVED" },
+    { num: "TCK-2026-0003", roomCode: "AMPHI-A", reporterId: teacherUser.id, desc: "Lampe vidéoprojecteur faible — remplacement préventif", interventionType: "PREVENTIVE", category: "EQUIPMENT", urgency: "MEDIUM", status: "REPORTED", progress: 0 },
+    { num: "TCK-2026-0004", roomCode: "A1-105", reporterId: teacherMecaUser.id, desc: "Serrure issue de secours & rampe PMR à sécuriser", interventionType: "CORRECTIVE", category: "ACCESSIBILITY", urgency: "HIGH", status: "REPORTED", progress: 0 },
+    { num: "TCK-2026-0005", roomCode: "B1-102", reporterId: studentUser.id, desc: "3 prises réseau murales non alimentées rangée B", interventionType: "CORRECTIVE", category: "IT_NETWORK", urgency: "MEDIUM", status: "SCHEDULED", progress: 25, schedStart: new Date(`${algiersDateStr(3)}T09:00:00+01:00`), schedEnd: new Date(`${algiersDateStr(3)}T12:00:00+01:00`), providerType: "INTERNAL", providerName: "Équipe Réseau ATS", quote: 12000, r7: "PENDING" },
+    { num: "TCK-2026-0006", roomCode: "C0-SPORT1", reporterId: studentUser.id, desc: "Projecteur LED tribune Nord clignotant", interventionType: "CORRECTIVE", category: "ELECTRICAL", urgency: "LOW", status: "SCHEDULED", progress: 20, schedStart: new Date(`${algiersDateStr(4)}T14:00:00+01:00`), schedEnd: new Date(`${algiersDateStr(4)}T17:00:00+01:00`), providerType: "INTERNAL", providerName: "Équipe Électricité ATS", quote: 18500, r7: "APPROVED" },
+    { num: "TCK-2026-0007", roomCode: "B1-204", reporterId: labDirectorUser.id, desc: "Onduleur rack GPU — calibration préventive annuelle", interventionType: "PREVENTIVE", category: "ELECTRICAL", urgency: "HIGH", status: "ACCEPTED", progress: 100, schedStart: new Date(`${algiersDateStr(-3)}T09:00:00+01:00`), schedEnd: new Date(`${algiersDateStr(-3)}T13:00:00+01:00`), providerType: "EXTERNAL", providerName: "DataPower DZ", quote: 92000, actual: 89000, r7: "APPROVED" },
+    { num: "TCK-2026-0008", roomCode: "AMPHI-B", reporterId: teacherUser.id, desc: "Micro sans fil amphithéâtre grésille", interventionType: "CORRECTIVE", category: "EQUIPMENT", urgency: "MEDIUM", status: "CLOSED", progress: 100, schedStart: new Date(`${algiersDateStr(-6)}T08:30:00+01:00`), schedEnd: new Date(`${algiersDateStr(-6)}T10:30:00+01:00`), providerType: "INTERNAL", providerName: "Atelier Audio ATS", quote: 15000, actual: 14200, r7: "APPROVED" },
+    { num: "TCK-2026-0009", roomCode: "A2-204", reporterId: teacherMecaUser.id, desc: "Store occultant fenêtre est détaché (facture fournisseur en attente)", interventionType: "CORRECTIVE", category: "STRUCTURAL", urgency: "LOW", status: "CLOSED", progress: 100, schedStart: new Date(`${algiersDateStr(-5)}T13:00:00+01:00`), schedEnd: new Date(`${algiersDateStr(-5)}T15:00:00+01:00`), providerType: "INTERNAL", providerName: "Menuiserie Campus", quote: 8000, r7: "APPROVED" },
+    { num: "TCK-2026-0010", roomCode: "C0-VISIO1", reporterId: facultyUser.id, desc: "Maintenance préventive codec visioconférence & firmware", interventionType: "PREVENTIVE", category: "IT_NETWORK", urgency: "MEDIUM", status: "CLOSED", progress: 100, schedStart: new Date(`${algiersDateStr(-4)}T10:00:00+01:00`), schedEnd: new Date(`${algiersDateStr(-4)}T12:00:00+01:00`), providerType: "EXTERNAL", providerName: "VisioNet Pro", quote: 32000, actual: 32000, r7: "APPROVED" },
   ];
 
   for (const ts of ticketSpecs) {
     const r = roomByCode.get(ts.roomCode)!;
+    const finalizedAt = ts.schedEnd ?? new Date();
     const ticket = await prisma.maintenanceTicket.create({
       data: {
         ticketNumber: ts.num,
         roomId: r.id,
         reporterId: ts.reporterId,
         description: ts.desc,
+        interventionType: ts.interventionType,
+        category: ts.category,
         urgency: ts.urgency,
         status: ts.status,
         progressPercent: ts.progress,
@@ -653,12 +723,12 @@ export async function runSeed() {
         quoteAmount: ts.quote ?? null,
         actualCost: ts.actual ?? null,
         r7Decision: ts.r7 ?? "PENDING",
-        r7DecidedAt: ts.r7 && ts.r7 !== "PENDING" ? new Date() : null,
+        r7DecidedAt: ts.r7 && ts.r7 !== "PENDING" ? finalizedAt : null,
         r7DecidedById: ts.r7 && ts.r7 !== "PENDING" ? atsUser.id : null,
         acceptedById: ts.status === "ACCEPTED" || ts.status === "CLOSED" ? atsUser.id : null,
-        acceptedAt: ts.status === "ACCEPTED" || ts.status === "CLOSED" ? new Date() : null,
+        acceptedAt: ts.status === "ACCEPTED" || ts.status === "CLOSED" ? finalizedAt : null,
         closedById: ts.status === "CLOSED" ? atsUser.id : null,
-        closedAt: ts.status === "CLOSED" ? new Date() : null,
+        closedAt: ts.status === "CLOSED" ? finalizedAt : null,
       },
     });
     await prisma.maintenanceTimeline.create({
@@ -775,6 +845,7 @@ export async function runSeed() {
     EVENT: ["Séminaire IA & Robotique", "Journée Scientifique Doctorants", "Colloque Génie Civil"],
     MEETING: ["Réunion Équipe Pédagogique", "Comité Scientifique", "Point Projet Fin d'Études"],
     FREE_USE: ["Révision Groupe Étudiant", "Atelier Club Scientifique", "Entraînement Tournoi Inter-Facultés"],
+    EXTERNAL_RENTAL: ["Convention Formation Entreprise Externe", "Concours Partenaire National", "Symposium Externe"],
   };
 
   const usagesCycle: UsageType[] = ["REGULAR_CLASS", "REGULAR_CLASS", "REGULAR_CLASS", "MEETING", "EVENT", "FREE_USE", "EXAM"];
@@ -926,8 +997,21 @@ export async function runSeed() {
         roomId: b2104.id,
         title: "Remplacement armoire électrique B2-104",
         description: "Disjoncteurs vétustes nécessitant mise aux normes NFC 15-100.",
+        category: "SAFETY",
+        isMajor: true,
         priority: "CRITICAL",
         estimatedBudget: 1200000,
+      },
+      {
+        reportId: condReport.id,
+        buildingId: buildings[0].id,
+        roomId: roomByCode.get("A1-105")!.id,
+        title: "Conformité accès PMR & issue de secours Aile A",
+        description: "Rampe d'accès et barre anti-panique requises pour l'accessibilité PMR.",
+        category: "ACCESSIBILITY",
+        isMajor: true,
+        priority: "HIGH",
+        estimatedBudget: 620000,
       },
       {
         reportId: condReport.id,
@@ -935,6 +1019,8 @@ export async function runSeed() {
         roomId: c1102.id,
         title: "Réfection groupe froid CVC Bâtiment C",
         description: "Compresseur secondaire à remplacer avant la période estivale.",
+        category: "MEP",
+        isMajor: false,
         priority: "HIGH",
         estimatedBudget: 1450000,
       },
@@ -943,6 +1029,8 @@ export async function runSeed() {
         buildingId: buildings[0].id,
         title: "Étanchéité toiture terrasse Bâtiment A",
         description: "Reprise préventive des joints de dilatation.",
+        category: "STRUCTURAL",
+        isMajor: false,
         priority: "MEDIUM",
         estimatedBudget: 800000,
       },
@@ -997,7 +1085,7 @@ export async function runSeed() {
     data: {
       contractId: contract1.id,
       roomId: roomByCode.get("AMPHI-A")!.id,
-      inspectedAt: new Date(Date.now() - 85 * 86400000),
+      inspectedAt: new Date(Date.now() - 2 * 86400000),
       inspectorName: "M. Sofiane Kaddour",
       outcome: "PASS",
       notes: "Nettoyage filtres et contrôle pression gaz réfrigérant OK.",

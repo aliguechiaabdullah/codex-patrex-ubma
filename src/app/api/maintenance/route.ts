@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { Prisma, UrgencyLevel } from "@prisma/client";
+import { MaintenanceInterventionType, Prisma, TicketCategory, UrgencyLevel } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import {
@@ -90,7 +90,21 @@ export async function POST(req: NextRequest) {
   let roomId = "";
   let description = "";
   let urgency: UrgencyLevel = "MEDIUM";
+  let interventionType: MaintenanceInterventionType = "CORRECTIVE";
+  let category: TicketCategory = "OTHER";
   let photoPath: string | null = null;
+
+  const validCategories: TicketCategory[] = [
+    "SAFETY",
+    "ACCESSIBILITY",
+    "IT_NETWORK",
+    "ELECTRICAL",
+    "HVAC",
+    "PLUMBING",
+    "STRUCTURAL",
+    "EQUIPMENT",
+    "OTHER",
+  ];
 
   if (contentType.includes("multipart/form-data")) {
     const form = await req.formData();
@@ -98,6 +112,10 @@ export async function POST(req: NextRequest) {
     description = String(form.get("description") || "").trim();
     const urgStr = String(form.get("urgency") || "MEDIUM") as UrgencyLevel;
     if (["LOW", "MEDIUM", "HIGH", "CRITICAL"].includes(urgStr)) urgency = urgStr;
+    const itStr = String(form.get("interventionType") || "CORRECTIVE") as MaintenanceInterventionType;
+    if (["CORRECTIVE", "PREVENTIVE"].includes(itStr)) interventionType = itStr;
+    const catStr = String(form.get("category") || "OTHER") as TicketCategory;
+    if (validCategories.includes(catStr)) category = catStr;
 
     const file = form.get("photo");
     if (file && file instanceof File && file.size > 0) {
@@ -113,6 +131,12 @@ export async function POST(req: NextRequest) {
     if (["LOW", "MEDIUM", "HIGH", "CRITICAL"].includes(body.urgency)) {
       urgency = body.urgency;
     }
+    if (["CORRECTIVE", "PREVENTIVE"].includes(body.interventionType)) {
+      interventionType = body.interventionType;
+    }
+    if (validCategories.includes(body.category)) {
+      category = body.category;
+    }
   }
 
   if (!roomId || description.length < 3) {
@@ -126,6 +150,8 @@ export async function POST(req: NextRequest) {
     roomId,
     description,
     urgency,
+    interventionType,
+    category,
     photoPath,
   });
 

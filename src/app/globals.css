@@ -85,6 +85,10 @@ body {
   display: inline-block;
 }
 
+.ltr-code.block {
+  display: block;
+}
+
 td.ltr-code,
 th.ltr-code {
   display: table-cell;
