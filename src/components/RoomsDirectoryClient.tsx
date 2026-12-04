@@ -363,7 +363,7 @@ export function RoomsDirectoryClient({ user }: { user: SessionUser }) {
                 onClick={() => toggleEquipment(eq)}
                 className={`px-2.5 py-1 rounded-md text-xs font-medium border ui-transition cursor-pointer ${
                   active
-                    ? "bg-[#B91C1C] text-white border-[#991B1B]"
+                    ? "bg-[var(--ubma-button)] text-white border-[var(--ubma-button-hover)]"
                     : "bg-[#F9FAFB] text-[#374151] border-[#E2E5EA] hover:bg-[#F1F3F5]"
                 }`}
               >

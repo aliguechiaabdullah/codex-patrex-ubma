@@ -13,7 +13,7 @@ export default function PublicCalendarPage() {
             <LanguageSwitcher compact />
             <Link
               href="/login"
-              className="px-3.5 py-2 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-semibold"
+              className="px-3.5 py-2 rounded-lg bg-[var(--ubma-button)] hover:bg-[var(--ubma-button-hover)] text-white text-xs font-semibold ui-transition"
             >
               Connexion UBMA
             </Link>

@@ -133,7 +133,7 @@ export function ReportsClient() {
               href={exportUrl("pdf")}
               download
               data-testid="export-pdf-btn"
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-semibold ui-transition"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[var(--ubma-button)] hover:bg-[var(--ubma-button-hover)] text-white text-xs font-semibold ui-transition"
             >
               <Download className="w-4 h-4" />
               <span>{t("rep.exportPdf")}</span>

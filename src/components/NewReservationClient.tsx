@@ -421,7 +421,7 @@ export function NewReservationClient({ user }: { user: SessionUser }) {
                     onClick={() => toggleEq(eq)}
                     className={`px-3 py-1.5 rounded-lg text-xs font-medium border ui-transition cursor-pointer ${
                       active
-                        ? "bg-[#B91C1C] text-white border-blue-600 shadow-xs"
+                        ? "bg-[var(--ubma-button)] text-white border-[var(--ubma-button-hover)] shadow-xs"
                         : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
                     }`}
                   >

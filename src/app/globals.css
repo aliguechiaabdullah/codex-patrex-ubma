@@ -18,6 +18,9 @@
   --ubma-primary-soft: #fef2f2;
   --ubma-secondary: #047857;
   --ubma-secondary-soft: #ecfdf5;
+  --ubma-button: #047857;
+  --ubma-button-hover: #065f46;
+  --ubma-button-active: #064e3b;
   --ubma-border: #e2e5ea;
   --ubma-border-strong: #cbd2dc;
   --ubma-focus: #b91c1c;

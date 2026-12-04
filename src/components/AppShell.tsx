@@ -163,7 +163,7 @@ export function AppShell({
           <Link
             href="/reservations/new"
             onClick={() => setMobileOpen(false)}
-            className="w-full min-h-[42px] flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-sm font-semibold border border-[#991B1B] ui-transition"
+            className="w-full min-h-[42px] flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg bg-[var(--ubma-button)] hover:bg-[var(--ubma-button-hover)] text-white text-sm font-semibold border border-[var(--ubma-button-hover)] ui-transition"
           >
             <CalendarPlus className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span>{t("dash.bookRoom")}</span>

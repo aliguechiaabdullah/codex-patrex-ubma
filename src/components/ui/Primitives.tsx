@@ -19,7 +19,7 @@ type ButtonVariant = "primary" | "secondary" | "ghost" | "danger" | "warning" | 
 
 const BTN_VARIANTS: Record<ButtonVariant, string> = {
   primary:
-    "bg-[#B91C1C] text-white border border-[#991B1B] hover:bg-[#991B1B] active:bg-[#7F1D1D]",
+    "bg-[var(--ubma-button)] text-white border border-[var(--ubma-button-hover)] hover:bg-[var(--ubma-button-hover)] active:bg-[var(--ubma-button-active)]",
   success:
     "bg-[#047857] text-white border border-[#065F46] hover:bg-[#065F46] active:bg-[#064E3B]",
   secondary:
