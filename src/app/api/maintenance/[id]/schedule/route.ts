@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { ProviderType } from "@prisma/client";
+import { ProviderType, UrgencyLevel } from "@prisma/client";
 import { getSessionUser } from "@/lib/auth";
 import { scheduleMaintenanceTicket } from "@/lib/services/maintenance";
 
@@ -9,6 +9,9 @@ const schema = z.object({
   scheduledEnd: z.string().min(1),
   providerType: z.nativeEnum(ProviderType),
   providerName: z.string().min(2),
+  isBlocking: z.boolean().optional(),
+  urgency: z.nativeEnum(UrgencyLevel).optional(),
+  assignedAgentId: z.string().nullable().optional(),
   quoteAmount: z.number().nonnegative().nullable().optional(),
   progressPercent: z.number().int().min(0).max(100).optional(),
   note: z.string().optional(),
@@ -33,6 +36,9 @@ export async function POST(
     scheduledEnd: new Date(parsed.data.scheduledEnd),
     providerType: parsed.data.providerType,
     providerName: parsed.data.providerName,
+    isBlocking: parsed.data.isBlocking,
+    urgency: parsed.data.urgency,
+    assignedAgentId: parsed.data.assignedAgentId,
     quoteAmount: parsed.data.quoteAmount,
     progressPercent: parsed.data.progressPercent,
     note: parsed.data.note,
@@ -40,7 +46,10 @@ export async function POST(
 
   if (!result.ok) {
     return NextResponse.json(
-      { error: (result as { message?: string }).message || "Failed", messageKey: (result as { messageKey?: string }).messageKey },
+      {
+        error: (result as { message?: string }).message || "Failed",
+        messageKey: (result as { messageKey?: string }).messageKey,
+      },
       { status: result.status }
     );
   }

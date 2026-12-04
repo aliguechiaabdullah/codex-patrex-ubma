@@ -49,7 +49,7 @@ export interface RoomOccupancyRow {
 }
 
 export interface FacultyAggregateRow {
-  facultyId: string;
+  facultyId: string | null;
   code: string;
   name: string;
   nameEn: string;
@@ -118,8 +118,10 @@ export interface OccupancyTrendPoint {
   toDate: string;
   bookedHours: number;
   openingHours: number;
+  usedHours: number;
   maintenanceHours: number;
   occupancyRate: number | null;
+  actualOccupancyRate: number | null;
 }
 
 export interface HeatmapCell {
@@ -142,15 +144,19 @@ export interface RoomAnalyticsRow {
   buildingName: string;
   buildingNameEn: string;
   buildingNameAr: string;
-  facultyId: string;
+  facultyId: string | null;
   facultyCode: string;
   type: RoomType;
   normalCapacity: number;
   maxCapacity: number;
   bookedHours: number;
+  usedHours: number;
+  notUsedHours: number;
+  unknownUsageHours: number;
   openingHours: number;
   maintenanceHours: number;
   occupancyRate: number | null;
+  actualOccupancyRate: number | null;
   isUnderused: boolean;
   externalRentEligible: boolean;
   eligibleRentHours: number;
@@ -197,7 +203,7 @@ export interface CampusAnalyticsDashboard {
     buildingId: string | null;
     roomType: RoomType | null;
     availableFaculties: Array<{ id: string; code: string; name: string; nameEn: string; nameAr: string }>;
-    availableBuildings: Array<{ id: string; code: string; name: string; nameEn: string; nameAr: string; facultyId: string }>;
+    availableBuildings: Array<{ id: string; code: string; name: string; nameEn: string; nameAr: string; facultyId: string | null }>;
     roomTypes: RoomType[];
   };
   formulaNote: Record<Locale, string>;
@@ -206,7 +212,12 @@ export interface CampusAnalyticsDashboard {
     totalRooms: number;
     roomsWithScheduleCount: number;
     occupancyRate: number | null;
+    actualOccupancyRate: number | null;
+    declaredCoveragePercent: number | null;
     totalBookedHours: number;
+    totalUsedHours: number;
+    totalNotUsedHours: number;
+    totalUnknownUsageHours: number;
     totalOpeningHours: number;
     totalMaintenanceDowntimeHours: number;
     underusedRoomsCount: number;
@@ -225,6 +236,7 @@ export interface CampusAnalyticsDashboard {
     busiestSlots: HeatmapCell[];
   };
   byFaculty: FacultyAggregateRow[];
+  centralAggregate: FacultyAggregateRow | null;
   byBuilding: BuildingAggregateRow[];
   occupancyDistribution: Array<{ bucket: string; count: number }>;
   rooms: RoomAnalyticsRow[];
@@ -539,8 +551,11 @@ function resolveOpeningWindowsForDay(
   room: {
     id: string;
     buildingId: string;
-    facultyId: string;
+    facultyId: string | null;
     openingSchedules: Array<{ dayOfWeek: number; openTime: string; closeTime: string; isClosed: boolean }>;
+    building: {
+      openingSchedules?: Array<{ dayOfWeek: number; openTime: string; closeTime: string; isClosed: boolean }>;
+    };
   },
   dateStr: string,
   exceptionsByDate: Map<
@@ -559,7 +574,7 @@ function resolveOpeningWindowsForDay(
   const ex =
     dayExceptions.find((e) => e.roomId === room.id) ||
     dayExceptions.find((e) => !e.roomId && e.buildingId === room.buildingId) ||
-    dayExceptions.find((e) => !e.roomId && !e.buildingId && e.facultyId === room.facultyId) ||
+    dayExceptions.find((e) => !e.roomId && !e.buildingId && room.facultyId !== null && e.facultyId === room.facultyId) ||
     dayExceptions.find((e) => !e.roomId && !e.buildingId && !e.facultyId);
 
   if (ex) {
@@ -572,13 +587,24 @@ function resolveOpeningWindowsForDay(
   }
 
   const dow = algiersDayOfWeek(dateStr);
-  const sched = room.openingSchedules.find((s) => s.dayOfWeek === dow);
-  if (!sched || sched.isClosed) {
+  const sched =
+    room.openingSchedules.find((s) => s.dayOfWeek === dow) ??
+    room.building.openingSchedules?.find((s) => s.dayOfWeek === dow);
+
+  if (sched) {
+    if (sched.isClosed) return { windows: [], closedByException: false };
+    const s = algiersTimeMs(dateStr, sched.openTime);
+    const e = algiersTimeMs(dateStr, sched.closeTime);
+    return { windows: e > s ? [{ start: s, end: e }] : [], closedByException: false };
+  }
+
+  // Default RG-05 campus fallback: Sun-Thu 07:30-18:30, Fri/Sat closed
+  if (dow === 5 || dow === 6) {
     return { windows: [], closedByException: false };
   }
-  const s = algiersTimeMs(dateStr, sched.openTime);
-  const e = algiersTimeMs(dateStr, sched.closeTime);
-  return { windows: e > s ? [{ start: s, end: e }] : [], closedByException: false };
+  const s = algiersTimeMs(dateStr, "07:30");
+  const e = algiersTimeMs(dateStr, "18:30");
+  return { windows: [{ start: s, end: e }], closedByException: false };
 }
 
 // ---------- Main Dashboard Engine (All Filters, Scopes & Sections A-F) ----------
@@ -611,9 +637,16 @@ export async function computeCampusAnalyticsDashboard(params: {
   const underusedThresholdPercent = settings.underusedThresholdPercent ?? 30;
 
   // Enforce strict server-side RBAC scope
+  const isFacultyScopedRole =
+    user.role === "FACULTY" ||
+    user.role === "FACULTY_ROOM_MANAGER" ||
+    user.role === "MAINTENANCE_MANAGER" ||
+    user.role === "MAINTENANCE_AGENT" ||
+    user.role === "ATS_STAFF";
+
   const forcedFacultyId = params.systemWideAggregate
     ? params.facultyId || null
-    : user.role === "FACULTY" || user.role === "ATS_STAFF"
+    : isFacultyScopedRole
       ? user.facultyId || "__none__"
       : params.facultyId || null;
   const forcedUnitId = params.systemWideAggregate
@@ -624,7 +657,7 @@ export async function computeCampusAnalyticsDashboard(params: {
 
   const [allFaculties, allBuildings, tariffs] = await Promise.all([
     prisma.faculty.findMany({
-      where: forcedFacultyId && (user.role === "FACULTY" || user.role === "ATS_STAFF")
+      where: forcedFacultyId && isFacultyScopedRole
         ? { id: forcedFacultyId }
         : {},
       orderBy: { code: "asc" },
@@ -657,7 +690,16 @@ export async function computeCampusAnalyticsDashboard(params: {
     where: roomWhere,
     include: {
       faculty: { select: { id: true, code: true, name: true, nameEn: true, nameAr: true } },
-      building: { select: { id: true, code: true, name: true, nameEn: true, nameAr: true } },
+      building: {
+        select: {
+          id: true,
+          code: true,
+          name: true,
+          nameEn: true,
+          nameAr: true,
+          openingSchedules: true,
+        },
+      },
       openingSchedules: true,
       externalWindows: { where: { isEnabled: true } },
     },
@@ -695,6 +737,7 @@ export async function computeCampusAnalyticsDashboard(params: {
             endTime: true,
             headcount: true,
             usageType: true,
+            usageStatus: true,
           },
         })
       : Promise.resolve([]),
@@ -802,11 +845,25 @@ export async function computeCampusAnalyticsDashboard(params: {
 
   // Group reservations and maintenance windows by roomId and merge intervals so duplicate overlaps NEVER inflate totals
   const resByRoom = new Map<string, TimeInterval[]>();
+  const usedResByRoom = new Map<string, TimeInterval[]>();
+  const notUsedResByRoom = new Map<string, TimeInterval[]>();
+  const unknownResByRoom = new Map<string, TimeInterval[]>();
   const rawResByRoom = new Map<string, typeof confirmedReservations>();
   for (const r of confirmedReservations) {
+    const iv = { start: r.startTime.getTime(), end: r.endTime.getTime() };
     const arr = resByRoom.get(r.roomId) || [];
-    arr.push({ start: r.startTime.getTime(), end: r.endTime.getTime() });
+    arr.push(iv);
     resByRoom.set(r.roomId, arr);
+
+    const statusMap =
+      r.usageStatus === "USED"
+        ? usedResByRoom
+        : r.usageStatus === "NOT_USED"
+          ? notUsedResByRoom
+          : unknownResByRoom;
+    const sArr = statusMap.get(r.roomId) || [];
+    sArr.push(iv);
+    statusMap.set(r.roomId, sArr);
 
     const raw = rawResByRoom.get(r.roomId) || [];
     raw.push(r);
@@ -815,6 +872,18 @@ export async function computeCampusAnalyticsDashboard(params: {
   const mergedResByRoom = new Map<string, TimeInterval[]>();
   for (const [rid, ivs] of resByRoom.entries()) {
     mergedResByRoom.set(rid, mergeIntervals(ivs));
+  }
+  const mergedUsedByRoom = new Map<string, TimeInterval[]>();
+  for (const [rid, ivs] of usedResByRoom.entries()) {
+    mergedUsedByRoom.set(rid, mergeIntervals(ivs));
+  }
+  const mergedNotUsedByRoom = new Map<string, TimeInterval[]>();
+  for (const [rid, ivs] of notUsedResByRoom.entries()) {
+    mergedNotUsedByRoom.set(rid, mergeIntervals(ivs));
+  }
+  const mergedUnknownByRoom = new Map<string, TimeInterval[]>();
+  for (const [rid, ivs] of unknownResByRoom.entries()) {
+    mergedUnknownByRoom.set(rid, mergeIntervals(ivs));
   }
 
   const maintByRoom = new Map<string, TimeInterval[]>();
@@ -832,10 +901,10 @@ export async function computeCampusAnalyticsDashboard(params: {
   // Buckets for trend & heatmap
   const dailyTrendMap = new Map<
     string,
-    { bookedMinutes: number; openMinutes: number; maintenanceMinutes: number }
+    { bookedMinutes: number; usedMinutes: number; openMinutes: number; maintenanceMinutes: number }
   >();
   for (const d of range.dates) {
-    dailyTrendMap.set(d, { bookedMinutes: 0, openMinutes: 0, maintenanceMinutes: 0 });
+    dailyTrendMap.set(d, { bookedMinutes: 0, usedMinutes: 0, openMinutes: 0, maintenanceMinutes: 0 });
   }
 
   const heatCellMap = new Map<string, { bookedMinutes: number; openMinutes: number }>();
@@ -852,6 +921,9 @@ export async function computeCampusAnalyticsDashboard(params: {
     string,
     {
       bookedMinutes: number;
+      usedMinutes: number;
+      notUsedMinutes: number;
+      unknownUsageMinutes: number;
       openMinutes: number;
       maintenanceMinutes: number;
       eligibleRentMinutes: number;
@@ -863,6 +935,9 @@ export async function computeCampusAnalyticsDashboard(params: {
   >();
 
   let totalBookedMinutesAll = 0;
+  let totalUsedMinutesAll = 0;
+  let totalNotUsedMinutesAll = 0;
+  let totalUnknownUsageMinutesAll = 0;
   let totalOpenMinutesAll = 0;
   let totalMaintenanceMinutesAll = 0;
 
@@ -875,9 +950,15 @@ export async function computeCampusAnalyticsDashboard(params: {
 
   for (const room of rooms) {
     const roomConf = mergedResByRoom.get(room.id) || [];
+    const roomUsed = mergedUsedByRoom.get(room.id) || [];
+    const roomNotUsed = mergedNotUsedByRoom.get(room.id) || [];
+    const roomUnknown = mergedUnknownByRoom.get(room.id) || [];
     const roomMaint = mergedMaintByRoom.get(room.id) || [];
 
     let roomBookedMin = 0;
+    let roomUsedMin = 0;
+    let roomNotUsedMin = 0;
+    let roomUnknownMin = 0;
     let roomOpenMin = 0;
     let roomMaintMin = 0;
 
@@ -902,15 +983,22 @@ export async function computeCampusAnalyticsDashboard(params: {
         const dayOpenMin = sumMinutes(openWins);
         const dayBookedIvs = intersectIntervals(roomConf, openWins);
         const dayBookedMin = sumMinutes(dayBookedIvs);
+        const dayUsedMin = sumMinutes(intersectIntervals(roomUsed, openWins));
+        const dayNotUsedMin = sumMinutes(intersectIntervals(roomNotUsed, openWins));
+        const dayUnknownMin = sumMinutes(intersectIntervals(roomUnknown, openWins));
         const dayMaintIvs = intersectIntervals(roomMaint, openWins);
         const dayMaintMin = sumMinutes(dayMaintIvs);
 
         roomOpenMin += dayOpenMin;
         roomBookedMin += dayBookedMin;
+        roomUsedMin += dayUsedMin;
+        roomNotUsedMin += dayNotUsedMin;
+        roomUnknownMin += dayUnknownMin;
         roomMaintMin += dayMaintMin;
 
         dayBucket.openMinutes += dayOpenMin;
         dayBucket.bookedMinutes += dayBookedMin;
+        dayBucket.usedMinutes += dayUsedMin;
         dayBucket.maintenanceMinutes += dayMaintMin;
 
         // Track which confirmed reservations actually overlap opening windows in this period
@@ -968,10 +1056,14 @@ export async function computeCampusAnalyticsDashboard(params: {
     }
 
     totalBookedMinutesAll += roomBookedMin;
+    totalUsedMinutesAll += roomUsedMin;
+    totalNotUsedMinutesAll += roomNotUsedMin;
+    totalUnknownUsageMinutesAll += roomUnknownMin;
     totalOpenMinutesAll += roomOpenMin;
     totalMaintenanceMinutesAll += roomMaintMin;
 
     const occRate = computeRatePct(roomBookedMin, roomOpenMin);
+    const actualOccRate = computeRatePct(roomUsedMin, roomOpenMin);
     const underused = isRoomUnderused(occRate, underusedThresholdPercent);
 
     // Valorization rate & revenue for room
@@ -1028,6 +1120,9 @@ export async function computeCampusAnalyticsDashboard(params: {
 
     roomMinutesByRoomId.set(room.id, {
       bookedMinutes: roomBookedMin,
+      usedMinutes: roomUsedMin,
+      notUsedMinutes: roomNotUsedMin,
+      unknownUsageMinutes: roomUnknownMin,
       openMinutes: roomOpenMin,
       maintenanceMinutes: roomMaintMin,
       eligibleRentMinutes: roomEligibleRentMin,
@@ -1049,14 +1144,18 @@ export async function computeCampusAnalyticsDashboard(params: {
       buildingNameEn: room.building.nameEn,
       buildingNameAr: room.building.nameAr,
       facultyId: room.facultyId,
-      facultyCode: room.faculty.code,
+      facultyCode: room.faculty?.code ?? "RECTORATE",
       type: room.type,
       normalCapacity: room.normalCapacity,
       maxCapacity: room.maxCapacity,
       bookedHours: Number((roomBookedMin / 60).toFixed(2)),
+      usedHours: Number((roomUsedMin / 60).toFixed(2)),
+      notUsedHours: Number((roomNotUsedMin / 60).toFixed(2)),
+      unknownUsageHours: Number((roomUnknownMin / 60).toFixed(2)),
       openingHours: Number((roomOpenMin / 60).toFixed(2)),
       maintenanceHours: Number((roomMaintMin / 60).toFixed(2)),
       occupancyRate: occRate,
+      actualOccupancyRate: actualOccRate,
       isUnderused: underused,
       externalRentEligible: room.externalRentEligible,
       eligibleRentHours: eligibleHours,
@@ -1080,9 +1179,11 @@ export async function computeCampusAnalyticsDashboard(params: {
 
   // Faculty & Building aggregates — ALWAYS divide summed bookedMinutes by summed openMinutes!
   const facultyMap = new Map(allFaculties.map((f) => [f.id, f]));
-  const byFacultyIds = Array.from(new Set(rooms.map((r) => r.facultyId)));
+  const byFacultyIds = Array.from(
+    new Set(rooms.map((r) => r.facultyId).filter((fid): fid is string => fid !== null))
+  );
   const byFaculty: FacultyAggregateRow[] = byFacultyIds
-    .map((fid) => {
+    .map((fid): FacultyAggregateRow | null => {
       const f = facultyMap.get(fid);
       if (!f) return null;
       const fRooms = rooms.filter((r) => r.facultyId === fid);
@@ -1111,6 +1212,31 @@ export async function computeCampusAnalyticsDashboard(params: {
     .filter((x): x is FacultyAggregateRow => x !== null)
     .sort((a, b) => a.code.localeCompare(b.code));
 
+  const centralRooms = rooms.filter((r) => r.ownerScope === "RECTORATE" || r.facultyId === null);
+  let centralAggregate: FacultyAggregateRow | null = null;
+  if (centralRooms.length > 0) {
+    let cBookedMin = 0;
+    let cOpenMin = 0;
+    for (const r of centralRooms) {
+      const m = roomMinutesByRoomId.get(r.id)!;
+      cBookedMin += m.bookedMinutes;
+      cOpenMin += m.openMinutes;
+    }
+    centralAggregate = {
+      facultyId: null,
+      code: "RECTORATE",
+      name: "Salles Centrales Rectorat",
+      nameEn: "Rectorate Central Rooms",
+      nameAr: "القاعات المركزية لرئاسة الجامعة",
+      totalRooms: centralRooms.length,
+      allocatedRooms: 0,
+      unallocatedRooms: centralRooms.length,
+      bookedHours: Number((cBookedMin / 60).toFixed(1)),
+      availableHours: Number((cOpenMin / 60).toFixed(1)),
+      occupancyRate: computeRatePct(cBookedMin, cOpenMin),
+    };
+  }
+
   const buildingMap = new Map(allBuildings.map((b) => [b.id, b]));
   const byBuildingIds = Array.from(new Set(rooms.map((r) => r.buildingId)));
   const byBuilding: BuildingAggregateRow[] = byBuildingIds
@@ -1131,7 +1257,7 @@ export async function computeCampusAnalyticsDashboard(params: {
         name: b.name,
         nameEn: b.nameEn,
         nameAr: b.nameAr,
-        facultyCode: b.faculty.code,
+        facultyCode: b.faculty?.code ?? "RECTORATE",
         totalRooms: bRooms.length,
         bookedHours: Number((bookedMin / 60).toFixed(1)),
         availableHours: Number((openMin / 60).toFixed(1)),
@@ -1157,20 +1283,24 @@ export async function computeCampusAnalyticsDashboard(params: {
         fromDate: dateStr,
         toDate: dateStr,
         bookedHours: Number((b.bookedMinutes / 60).toFixed(1)),
+        usedHours: Number((b.usedMinutes / 60).toFixed(1)),
         openingHours: Number((b.openMinutes / 60).toFixed(1)),
         maintenanceHours: Number((b.maintenanceMinutes / 60).toFixed(1)),
         occupancyRate: computeRatePct(b.bookedMinutes, b.openMinutes),
+        actualOccupancyRate: computeRatePct(b.usedMinutes, b.openMinutes),
       });
     }
   } else {
     for (let i = 0; i < range.dates.length; i += 7) {
       const slice = range.dates.slice(i, i + 7);
       let bMin = 0;
+      let uMin = 0;
       let oMin = 0;
       let mMin = 0;
       for (const d of slice) {
         const b = dailyTrendMap.get(d)!;
         bMin += b.bookedMinutes;
+        uMin += b.usedMinutes;
         oMin += b.openMinutes;
         mMin += b.maintenanceMinutes;
       }
@@ -1180,9 +1310,11 @@ export async function computeCampusAnalyticsDashboard(params: {
         fromDate: slice[0],
         toDate: slice[slice.length - 1],
         bookedHours: Number((bMin / 60).toFixed(1)),
+        usedHours: Number((uMin / 60).toFixed(1)),
         openingHours: Number((oMin / 60).toFixed(1)),
         maintenanceHours: Number((mMin / 60).toFixed(1)),
         occupancyRate: computeRatePct(bMin, oMin),
+        actualOccupancyRate: computeRatePct(uMin, oMin),
       });
     }
   }
@@ -1360,7 +1492,7 @@ export async function computeCampusAnalyticsDashboard(params: {
     }
   }
 
-  const canViewRoomCostHistory = canViewMaintenanceCosts(user);
+  const canViewRoomCostHistory = !isAggregateOnly && canViewMaintenanceCosts(user);
   const roomCostMap = new Map<
     string,
     { correctiveDzd: number; preventiveDzd: number; finalizedCount: number; missingCostCount: number }
@@ -1597,6 +1729,11 @@ export async function computeCampusAnalyticsDashboard(params: {
     .filter((row) => row.eligibleRoomsCount > 0 || row.hourlyRateDzd !== null);
 
   const globalOccupancyRate = computeRatePct(totalBookedMinutesAll, totalOpenMinutesAll);
+  const globalActualOccupancyRate = computeRatePct(totalUsedMinutesAll, totalOpenMinutesAll);
+  const declaredCoveragePercent =
+    totalBookedMinutesAll > 0
+      ? Number((((totalUsedMinutesAll + totalNotUsedMinutesAll) / totalBookedMinutesAll) * 100).toFixed(1))
+      : null;
   const finalEstimatedValorizationDzd =
     hoursWithTariff > 0
       ? Math.round(totalEstimatedRevenueDzd)
@@ -1646,7 +1783,12 @@ export async function computeCampusAnalyticsDashboard(params: {
       totalRooms: roomRows.length,
       roomsWithScheduleCount: roomRows.filter((r) => r.openingHours > 0).length,
       occupancyRate: globalOccupancyRate,
+      actualOccupancyRate: globalActualOccupancyRate,
+      declaredCoveragePercent,
       totalBookedHours: Number((totalBookedMinutesAll / 60).toFixed(1)),
+      totalUsedHours: Number((totalUsedMinutesAll / 60).toFixed(1)),
+      totalNotUsedHours: Number((totalNotUsedMinutesAll / 60).toFixed(1)),
+      totalUnknownUsageHours: Number((totalUnknownUsageMinutesAll / 60).toFixed(1)),
       totalOpeningHours: Number((totalOpenMinutesAll / 60).toFixed(1)),
       totalMaintenanceDowntimeHours: Number((totalMaintenanceMinutesAll / 60).toFixed(1)),
       underusedRoomsCount,
@@ -1665,6 +1807,7 @@ export async function computeCampusAnalyticsDashboard(params: {
       busiestSlots,
     },
     byFaculty,
+    centralAggregate,
     byBuilding,
     occupancyDistribution,
     rooms: isAggregateOnly ? [] : roomRows,

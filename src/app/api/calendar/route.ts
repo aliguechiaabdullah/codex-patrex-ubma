@@ -1,133 +1,223 @@
 import { NextRequest, NextResponse } from "next/server";
-import { Prisma } from "@prisma/client";
+import { OwnerScope } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
-import { canReadReservation } from "@/lib/permissions";
+import { getPublicOccupancyCalendar, getAlgiersDateParts } from "@/lib/services/calendar";
+import { getCampusNow } from "@/lib/clock";
 
 export async function GET(req: NextRequest) {
   const user = await getSessionUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  if (user.role === "RECTORATE") {
-    return NextResponse.json(
-      { error: "Forbidden: Rectorate dashboard is strictly aggregate analytics" },
-      { status: 403 }
-    );
+  const sp = req.nextUrl.searchParams;
+  const campusNow = await getCampusNow();
+  const fromStr = sp.get("from");
+  const toStr = sp.get("to");
+  const facultyId = sp.get("facultyId") || undefined;
+  const buildingId = sp.get("buildingId") || undefined;
+  const roomId = sp.get("roomId") || undefined;
+  const ownerScope = (sp.get("ownerScope") as OwnerScope | null) || undefined;
+
+  const from = fromStr ? new Date(fromStr) : new Date(campusNow.getTime() - 2 * 86400 * 1000);
+  const to = toStr ? new Date(toStr) : new Date(campusNow.getTime() + 14 * 86400 * 1000);
+
+  if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) {
+    return NextResponse.json({ error: "Invalid date range" }, { status: 400 });
   }
 
-  const sp = req.nextUrl.searchParams;
-  const startStr = sp.get("start");
-  const endStr = sp.get("end");
-  const roomId = sp.get("roomId") || "";
-  const buildingId = sp.get("buildingId") || "";
-  const unitId = sp.get("unitId") || "";
+  // STUDENT (A1) & anonymous mode: reuse strictly anonymous public occupancy feed (zero PII)
+  if (user.role === "STUDENT") {
+    const pub = await getPublicOccupancyCalendar({
+      from,
+      to,
+      facultyId,
+      buildingId,
+      roomId,
+      ownerScope,
+    });
+    return NextResponse.json({
+      anonymous: true,
+      campusNow: campusNow.toISOString(),
+      rooms: pub.rooms,
+      events: pub.events.map((e) => ({
+        id: e.id,
+        kind: "RESERVATION",
+        roomId: e.roomId,
+        startTime: e.startTime,
+        endTime: e.endTime,
+        usageType: e.usageType,
+        isEmd: e.isEmd,
+        usageStatus: e.usageStatus,
+        status: "CONFIRMED",
+        anonymized: true,
+      })),
+      maintenance: pub.maintenanceBlocks.map((m) => ({
+        id: m.id,
+        kind: "MAINTENANCE",
+        roomId: m.roomId,
+        scheduledStart: m.startTime,
+        scheduledEnd: m.endTime,
+        status: m.status,
+      })),
+      academicCalendar: pub.academicCalendar,
+    });
+  }
 
-  const start = startStr ? new Date(startStr) : new Date(Date.now() - 7 * 86400000);
-  const end = endStr ? new Date(endStr) : new Date(Date.now() + 14 * 86400000);
+  const rooms = await prisma.room.findMany({
+    where: {
+      status: { not: "INACTIVE" },
+      ...(facultyId ? { facultyId } : {}),
+      ...(buildingId ? { buildingId } : {}),
+      ...(roomId ? { id: roomId } : {}),
+      ...(ownerScope ? { ownerScope } : {}),
+    },
+    select: {
+      id: true,
+      code: true,
+      name: true,
+      nameEn: true,
+      nameAr: true,
+      type: true,
+      ownerScope: true,
+      facultyId: true,
+      buildingId: true,
+      responsibleUnitId: true,
+      normalCapacity: true,
+      maxCapacity: true,
+      examCapacity: true,
+      wheelchairAccess: true,
+      status: true,
+    },
+    orderBy: { code: "asc" },
+  });
 
-  // Enforce faculty scope for FACULTY & ATS_STAFF, and department scope for DEPT_HEAD management calendar
-  const roleRoomScope: Prisma.RoomWhereInput =
-    user.role === "FACULTY" || user.role === "ATS_STAFF"
-      ? { facultyId: user.facultyId || "__none__" }
-      : {};
+  const roomIds = rooms.map((r) => r.id);
 
-  const roomWhere: Prisma.RoomWhereInput = {
-    ...roleRoomScope,
-    ...(roomId ? { id: roomId } : {}),
-    ...(buildingId ? { buildingId } : {}),
-    ...(unitId ? { responsibleUnitId: unitId } : {}),
-  };
-
-  const [rooms, rawReservations, maintenances, buildings, units] = await Promise.all([
-    prisma.room.findMany({
-      where: roomWhere,
-      select: {
-        id: true,
-        code: true,
-        name: true,
-        nameEn: true,
-        nameAr: true,
-        facultyId: true,
-        buildingId: true,
-        responsibleUnitId: true,
-        status: true,
-      },
-      orderBy: { code: "asc" },
-    }),
-    prisma.reservation.findMany({
-      where: {
-        startTime: { lt: end },
-        endTime: { gt: start },
-        status: { in: ["CONFIRMED", "REQUESTED"] },
-        room: roomWhere,
-      },
-      include: {
-        room: {
+  const [reservations, maintenanceTickets, academicCalendar] = await Promise.all([
+    roomIds.length > 0
+      ? prisma.reservation.findMany({
+          where: {
+            roomId: { in: roomIds },
+            status: { in: ["CONFIRMED", "REQUESTED"] },
+            startTime: { lt: to },
+            endTime: { gt: from },
+          },
+          include: {
+            room: {
+              select: {
+                id: true,
+                code: true,
+                name: true,
+                ownerScope: true,
+                facultyId: true,
+                responsibleUnitId: true,
+              },
+            },
+            requester: { select: { id: true, fullName: true } },
+          },
+          orderBy: { startTime: "asc" },
+        })
+      : Promise.resolve([]),
+    roomIds.length > 0
+      ? prisma.maintenanceTicket.findMany({
+          where: {
+            roomId: { in: roomIds },
+            status: { in: ["SCHEDULED", "IN_PROGRESS", "ACCEPTED"] },
+            scheduledStart: { lt: to },
+            scheduledEnd: { gt: from },
+          },
           select: {
             id: true,
-            code: true,
-            name: true,
-            nameEn: true,
-            nameAr: true,
-            facultyId: true,
-            buildingId: true,
-            responsibleUnitId: true,
-            responsibleStaffId: true,
+            ticketNumber: true,
+            roomId: true,
+            description: true,
+            status: true,
+            urgency: true,
+            isBlocking: true,
+            scheduledStart: true,
+            scheduledEnd: true,
           },
-        },
-        requester: { select: { id: true, fullName: true, role: true } },
-      },
-      orderBy: { startTime: "asc" },
-    }),
-    prisma.maintenanceTicket.findMany({
+          orderBy: { scheduledStart: "asc" },
+        })
+      : Promise.resolve([]),
+    prisma.academicCalendarEntry.findMany({
       where: {
-        status: { in: ["SCHEDULED", "IN_PROGRESS", "ACCEPTED"] },
-        scheduledStart: { lt: end },
-        scheduledEnd: { gt: start },
-        room: roomWhere,
+        startDate: { lte: getAlgiersDateParts(to).dateStr },
+        endDate: { gte: getAlgiersDateParts(from).dateStr },
       },
-      include: {
-        room: { select: { id: true, code: true, name: true, nameEn: true, nameAr: true } },
-      },
-      orderBy: { scheduledStart: "asc" },
-    }),
-    prisma.building.findMany({
-      where:
-        user.role === "FACULTY" || user.role === "ATS_STAFF"
-          ? { facultyId: user.facultyId || "__none__" }
-          : {},
-      orderBy: { code: "asc" },
-    }),
-    prisma.organizationalUnit.findMany({
-      where: {
-        type: "DEPARTMENT",
-        ...(user.role === "FACULTY" || user.role === "ATS_STAFF"
-          ? { facultyId: user.facultyId || "__none__" }
-          : {}),
-      },
-      orderBy: { code: "asc" },
+      orderBy: { startDate: "asc" },
     }),
   ]);
 
-  // Never leak pending requests (REQUESTED) or requester identities across unauthorized scopes:
-  // - Only CONFIRMED occupancy blocks are visible to other users on the calendar (anonymized if !canReadReservation)
-  // - REQUESTED items are visible ONLY if canReadReservation(user, r)
-  const reservations = rawReservations
-    .filter((r) => r.status === "CONFIRMED" || canReadReservation(user, r))
+  const sanitizedReservations = reservations
     .map((r) => {
-      const readable = canReadReservation(user, r);
+      const isOwn = r.requesterId === user.id;
+      const isSameFacultyManager =
+        (user.role === "FACULTY" || user.role === "FACULTY_ROOM_MANAGER") &&
+        user.facultyId === r.room.facultyId;
+      const isDeptManager =
+        (user.role === "DEPT_HEAD" || user.role === "LAB_DIRECTOR") &&
+        user.unitId === r.room.responsibleUnitId;
+      const isCentralManager = user.role === "RECTORATE" && r.room.ownerScope === "RECTORATE";
+
+      const hasFullDetailAccess =
+        isOwn || isSameFacultyManager || isDeptManager || isCentralManager;
+
+      if (r.status === "REQUESTED" && !hasFullDetailAccess) {
+        return null;
+      }
+
+      if (hasFullDetailAccess) {
+        return {
+          id: r.id,
+          kind: "RESERVATION" as const,
+          referenceCode: r.referenceCode,
+          roomId: r.roomId,
+          startTime: r.startTime,
+          endTime: r.endTime,
+          purpose: r.purpose,
+          usageType: r.usageType,
+          isEmd: r.isEmd,
+          status: r.status,
+          usageStatus: r.usageStatus,
+          usageSource: r.usageSource,
+          sourceSystem: r.sourceSystem,
+          requesterName: r.requester.fullName,
+          isOwn,
+          anonymized: false,
+        };
+      }
+
       return {
-        ...r,
-        requester: readable ? r.requester : null,
-        purpose: readable ? r.purpose : r.usageType,
+        id: r.id,
+        kind: "RESERVATION" as const,
+        referenceCode: r.referenceCode,
+        roomId: r.roomId,
+        startTime: r.startTime,
+        endTime: r.endTime,
+        purpose: null,
+        usageType: r.usageType,
+        isEmd: r.isEmd,
+        status: r.status,
+        usageStatus: r.usageStatus,
+        usageSource: r.usageSource,
+        sourceSystem: r.sourceSystem,
+        requesterName: null,
+        isOwn: false,
+        anonymized: true,
       };
-    });
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== null);
 
   return NextResponse.json({
-    reservations,
-    maintenances,
+    anonymous: false,
+    campusNow: campusNow.toISOString(),
     rooms,
-    buildings,
-    units,
+    events: sanitizedReservations,
+    maintenance: maintenanceTickets.map((m) => ({
+      ...m,
+      kind: "MAINTENANCE" as const,
+    })),
+    academicCalendar,
   });
 }

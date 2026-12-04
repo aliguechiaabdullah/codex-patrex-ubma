@@ -22,16 +22,22 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Title and PDF/DWG file are required" }, { status: 400 });
   }
 
-  // Enforce faculty scope for target building/room
+  // Enforce institutional scope for target building/room
   if (buildingId) {
-    const b = await prisma.building.findUnique({ where: { id: buildingId }, select: { facultyId: true } });
-    if (!b || b.facultyId !== user.facultyId) {
+    const b = await prisma.building.findUnique({ where: { id: buildingId }, select: { ownerScope: true, facultyId: true } });
+    if (
+      !b ||
+      (user.role === "RECTORATE" ? b.ownerScope !== "RECTORATE" : b.facultyId !== user.facultyId)
+    ) {
       return NextResponse.json({ error: "Forbidden: cross-faculty property target" }, { status: 403 });
     }
   }
   if (roomId) {
-    const r = await prisma.room.findUnique({ where: { id: roomId }, select: { facultyId: true } });
-    if (!r || r.facultyId !== user.facultyId) {
+    const r = await prisma.room.findUnique({ where: { id: roomId }, select: { ownerScope: true, facultyId: true } });
+    if (
+      !r ||
+      (user.role === "RECTORATE" ? r.ownerScope !== "RECTORATE" : r.facultyId !== user.facultyId)
+    ) {
       return NextResponse.json({ error: "Forbidden: cross-faculty room target" }, { status: 403 });
     }
   }

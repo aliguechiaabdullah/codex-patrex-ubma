@@ -71,20 +71,20 @@ describe("Analytics, Occupancy, Maintenance, Valorization & Capacity-Fit Suite",
     facultyA = await loadSessionUser("faculty@patrex.local");
     deptInfo = await loadSessionUser("dept.info@patrex.local");
     teacher = await loadSessionUser("teacher@patrex.local");
-    atsFacA = await loadSessionUser("ats@patrex.local");
+    atsFacA = await loadSessionUser("maint.mgr@patrex.local");
     rectorate = await loadSessionUser("rectorate@patrex.local");
 
     const sampleRoom = await prisma.room.findFirstOrThrow({
-      where: { code: "A1-101" },
+      where: { code: "INFO-TD-01" },
       include: { building: true },
     });
     bldAId = sampleRoom.buildingId;
     blockId = sampleRoom.blockId;
     floorId = sampleRoom.floorId;
-    facultyId = sampleRoom.facultyId;
+    facultyId = sampleRoom.facultyId!;
     unitInfoId = deptInfo.unitId!;
 
-    const bldB = await prisma.building.findFirstOrThrow({ where: { code: "BAT-B" } });
+    const bldB = await prisma.building.findFirstOrThrow({ where: { code: "BAT-MED" } });
     bldBId = bldB.id;
 
     // 4 synthetic test rooms tested strictly across week 2028-05-07 (Sun) .. 2028-05-11 (Thu) (5 days)
@@ -272,7 +272,7 @@ describe("Analytics, Occupancy, Maintenance, Valorization & Capacity-Fit Suite",
     });
     createdResIds.push(restRes2.id);
 
-    // Room 3: AN-TEST-NA — zero opening schedule -> N/A
+    // Room 3: AN-TEST-NA — zero opening hours (closed across all days) -> N/A
     const r3 = await prisma.room.create({
       data: {
         code: "AN-TEST-NA",
@@ -290,6 +290,15 @@ describe("Analytics, Occupancy, Maintenance, Valorization & Capacity-Fit Suite",
         responsibleUnitId: unitInfoId,
         areaSqm: 40,
       },
+    });
+    await prisma.roomOpeningSchedule.createMany({
+      data: [0, 1, 2, 3, 4, 5, 6].map((d) => ({
+        roomId: r3.id,
+        dayOfWeek: d,
+        openTime: "08:00",
+        closeTime: "08:00",
+        isClosed: true,
+      })),
     });
     createdRoomIds.push(r3.id);
 
@@ -437,18 +446,18 @@ describe("Analytics, Occupancy, Maintenance, Valorization & Capacity-Fit Suite",
     const csvRes = await reportsGet(csvReq);
     expect(csvRes.status).toBe(200);
     const csvText = await csvRes.text();
-    expect(csvText).toContain("BAT-A");
+    expect(csvText).toContain("TEC-INFO");
     expect(csvText).not.toContain("AN-TEST-50"); // Aggregate CSV omits individual rooms for Rectorate
 
-    // Faculty cannot approve bookings or see room-level cost history
-    const dashFac = await computeCampusAnalyticsDashboard({
-      user: facultyA,
+    // Teacher cannot see room-level maintenance cost history; Faculty N2 can in v2.0
+    const dashTeacher = await computeCampusAnalyticsDashboard({
+      user: teacher,
       preset: "custom",
       from: "2028-05-07",
       to: "2028-05-11",
     });
-    expect(dashFac.maintenance.canViewRoomCostHistory).toBe(false);
-    expect(dashFac.maintenance.roomCostHistory).toEqual([]);
+    expect(dashTeacher.maintenance.canViewRoomCostHistory).toBe(false);
+    expect(dashTeacher.maintenance.roomCostHistory).toEqual([]);
   });
 
   it("4. Capacity-fit ranking prefers fewest spare normalCapacity seats above overflow fits; EXTERNAL_RENTAL priority below FREE_USE", async () => {
@@ -478,22 +487,27 @@ describe("Analytics, Occupancy, Maintenance, Valorization & Capacity-Fit Suite",
     expect(otherRooms.length).toBeLessThanOrEqual(3);
     expect(otherRooms[0].normalCapacity).toBeGreaterThanOrEqual(30);
 
-    // Priority order places EXTERNAL_RENTAL below FREE_USE & booking stays REQUESTED
+    // Priority order places EXTERNAL_RENTAL below MEETING & API-exempt booking stays REQUESTED for R6
     const settings = await getSystemSettings();
-    const freeIdx = settings.priorityOrder.indexOf("FREE_USE");
+    const meetingIdx = settings.priorityOrder.indexOf("MEETING");
     const extIdx = settings.priorityOrder.indexOf("EXTERNAL_RENTAL");
-    expect(freeIdx).toBeGreaterThanOrEqual(0);
-    expect(extIdx).toBeGreaterThan(freeIdx);
+    expect(meetingIdx).toBeGreaterThanOrEqual(0);
+    expect(extIdx).toBeGreaterThan(meetingIdx);
 
-    const extBooking = await createReservation(teacher, {
-      roomId: createdRoomIds[0],
-      startTime: new Date("2028-05-14T16:00:00+01:00"),
-      endTime: new Date("2028-05-14T18:00:00+01:00"),
-      purpose: "Location externe partenaire test",
-      usageType: "EXTERNAL_RENTAL",
-      headcount: 25,
-      requiredEquipment: [],
-    });
+    const extBooking = await createReservation(
+      teacher,
+      {
+        roomId: createdRoomIds[0],
+        startTime: new Date("2028-05-14T13:00:00+01:00"),
+        endTime: new Date("2028-05-14T15:00:00+01:00"),
+        purpose: "Location externe partenaire test",
+        usageType: "EXTERNAL_RENTAL",
+        headcount: 25,
+        requiredEquipment: [],
+        sourceSystem: "R6",
+      },
+      { isApiClient: true }
+    );
     expect(extBooking.ok).toBe(true);
     const created = (extBooking.data as { reservation: { id: string; status: string } }).reservation;
     createdResIds.push(created.id);

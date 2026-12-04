@@ -1,0 +1,81 @@
+{
+  "verificationDate": "2026-12-04",
+  "sourceUrls": [
+    "https://www.univ-annaba.dz/nos-facultes/",
+    "https://factec.univ-annaba.dz"
+  ],
+  "notes": "Verified public UBMA institutional names only. No personal staff or student identities are copied into demo accounts. Operational buildings, rooms, capacities, allocations, and bookings in development are synthetic R13 v2.0 dev fixtures until an official organizer kit is supplied.",
+  "university": {
+    "code": "UBMA",
+    "name": "Université Badji Mokhtar – Annaba",
+    "nameEn": "Badji Mokhtar University – Annaba",
+    "nameAr": "جامعة باجي مختار – عنابة",
+    "city": "Annaba"
+  },
+  "faculties": [
+    {
+      "code": "FAC-SCI",
+      "name": "Faculté des Sciences",
+      "nameEn": "Faculty of Sciences",
+      "nameAr": "كلية العلوم",
+      "sourceUrl": "https://www.univ-annaba.dz/nos-facultes/"
+    },
+    {
+      "code": "FAC-TEC",
+      "name": "Faculté de Technologie",
+      "nameEn": "Faculty of Technology",
+      "nameAr": "كلية التكنولوجيا",
+      "sourceUrl": "https://factec.univ-annaba.dz",
+      "departments": [
+        { "code": "DEPT-INFO", "name": "Département d'Informatique", "nameEn": "Department of Computer Science", "nameAr": "قسم الإعلام الآلي" },
+        { "code": "DEPT-MECA", "name": "Département de Génie Mécanique", "nameEn": "Department of Mechanical Engineering", "nameAr": "قسم الهندسة الميكانيكية" },
+        { "code": "DEPT-ELEC", "name": "Département d'Électronique", "nameEn": "Department of Electronics", "nameAr": "قسم الإلكترونيك" },
+        { "code": "DEPT-ELTH", "name": "Département d'Électrotechnique", "nameEn": "Department of Electrical Engineering", "nameAr": "قسم الهندسة الكهربائية" },
+        { "code": "DEPT-GCIV", "name": "Département de Génie Civil", "nameEn": "Department of Civil Engineering", "nameAr": "قسم الهندسة المدنية" },
+        { "code": "DEPT-GPRO", "name": "Département de Génie des Procédés", "nameEn": "Department of Process Engineering", "nameAr": "قسم هندسة الطرائق" }
+      ]
+    },
+    {
+      "code": "FAC-MED",
+      "name": "Faculté de Médecine",
+      "nameEn": "Faculty of Medicine",
+      "nameAr": "كلية الطب",
+      "sourceUrl": "https://www.univ-annaba.dz/nos-facultes/"
+    },
+    {
+      "code": "FAC-TER",
+      "name": "Faculté des Sciences de la Terre",
+      "nameEn": "Faculty of Earth Sciences",
+      "nameAr": "كلية علوم الأرض",
+      "sourceUrl": "https://www.univ-annaba.dz/nos-facultes/"
+    },
+    {
+      "code": "FAC-ECO",
+      "name": "Faculté des Sciences Économiques, Commerciales et des Sciences de Gestion",
+      "nameEn": "Faculty of Economics, Commercial & Management Sciences",
+      "nameAr": "كلية العلوم الاقتصادية والتجارية وعلوم التسيير",
+      "sourceUrl": "https://www.univ-annaba.dz/nos-facultes/"
+    },
+    {
+      "code": "FAC-DRT",
+      "name": "Faculté de Droit et des Sciences Politiques",
+      "nameEn": "Faculty of Law and Political Sciences",
+      "nameAr": "كلية الحقوق والعلوم السياسية",
+      "sourceUrl": "https://www.univ-annaba.dz/nos-facultes/"
+    },
+    {
+      "code": "FAC-LET",
+      "name": "Faculté des Lettres et des Langues",
+      "nameEn": "Faculty of Letters and Languages",
+      "nameAr": "كلية الآداب واللغات",
+      "sourceUrl": "https://www.univ-annaba.dz/nos-facultes/"
+    },
+    {
+      "code": "FAC-SHS",
+      "name": "Faculté des Sciences Humaines et Sociales",
+      "nameEn": "Faculty of Human and Social Sciences",
+      "nameAr": "كلية العلوم الإنسانية والاجتماعية",
+      "sourceUrl": "https://www.univ-annaba.dz/nos-facultes/"
+    }
+  ]
+}

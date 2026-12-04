@@ -3,11 +3,14 @@ import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import {
   canApproveR7Quote,
+  canExecuteMaintenance,
   canManageMaintenance,
   canReadMaintenanceTicket,
+  canScheduleMaintenance,
   canViewMaintenanceCosts,
 } from "@/lib/permissions";
 import { findCompatibleAlternatives } from "@/lib/services/reservations";
+import { getCampusNow } from "@/lib/clock";
 
 export async function GET(
   _req: NextRequest,
@@ -21,6 +24,8 @@ export async function GET(
     where: { id },
     include: {
       room: { include: { building: true, responsibleUnit: true } },
+      inventoryItem: { select: { id: true, inventoryCode: true, description: true, condition: true } },
+      assignedAgent: { select: { id: true, fullName: true, email: true } },
       reporter: { select: { id: true, fullName: true, email: true, role: true } },
       acceptedBy: { select: { id: true, fullName: true } },
       closedBy: { select: { id: true, fullName: true } },
@@ -45,21 +50,43 @@ export async function GET(
   }
 
   const showCosts = canViewMaintenanceCosts(user, ticket.room);
+  const canSched = canScheduleMaintenance(user, ticket.room);
+  const canExec = canExecuteMaintenance(user, ticket.room);
+  const campusNow = await getCampusNow();
 
-  const affectedWithAlts = await Promise.all(
-    ticket.affectedReservations.map(async (res) => {
-      const alternatives = await findCompatibleAlternatives({
-        excludedRoomId: ticket.roomId,
-        startTime: res.startTime,
-        endTime: res.endTime,
-        headcount: res.headcount,
-        requiredEquipment: res.requiredEquipment,
-        requesterRole: res.requester.role,
-        limit: 3,
-      });
-      return { ...res, alternatives };
-    })
-  );
+  const [affectedWithAlts, availableAgents] = await Promise.all([
+    Promise.all(
+      ticket.affectedReservations.map(async (res) => {
+        const alternatives = await findCompatibleAlternatives({
+          excludedRoomId: ticket.roomId,
+          startTime: res.startTime,
+          endTime: res.endTime,
+          headcount: res.headcount,
+          requiredEquipment: res.requiredEquipment,
+          usageType: res.usageType,
+          isEmd: res.isEmd,
+          requesterRole: res.requester.role,
+          limit: 3,
+        });
+        return { ...res, alternatives };
+      })
+    ),
+    canSched
+      ? prisma.user.findMany({
+          where: {
+            role: "MAINTENANCE_AGENT",
+            isActive: true,
+            ...(ticket.room.ownerScope === "RECTORATE"
+              ? { unit: { type: "RECTORATE" } }
+              : ticket.room.facultyId
+                ? { unit: { facultyId: ticket.room.facultyId } }
+                : {}),
+          },
+          select: { id: true, fullName: true, email: true },
+          orderBy: { fullName: "asc" },
+        })
+      : Promise.resolve([]),
+  ]);
 
   return NextResponse.json({
     ticket: {
@@ -70,8 +97,12 @@ export async function GET(
       r7DecisionNote: showCosts ? ticket.r7DecisionNote : null,
       affectedReservations: affectedWithAlts,
     },
+    availableAgents,
+    campusNow: campusNow.toISOString(),
     permissions: {
       canManage: canManageMaintenance(user, ticket.room),
+      canSchedule: canSched,
+      canExecute: canExec,
       canViewCosts: showCosts,
       canDecideR7: canApproveR7Quote(user, ticket.room),
     },

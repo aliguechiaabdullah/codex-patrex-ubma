@@ -1,70 +1,85 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { ChevronLeft, ChevronRight, Radio, Wrench } from "lucide-react";
+import { CalendarDays, CheckCircle2, ChevronLeft, ChevronRight, Radio, Wrench, XCircle } from "lucide-react";
 import { useI18n } from "./I18nProvider";
 import { StatusBadge } from "./StatusBadge";
 import {
   Button,
   ButtonLink,
-  compactInputCls,
   GlassModal,
   PageHeader,
   SegmentedControl,
   SurfaceCard,
+  selectCls,
 } from "./ui/Primitives";
+import type { UserRole } from "@prisma/client";
 
 type ViewMode = "day" | "week" | "month";
 
-interface CalendarReservation {
+interface CalendarRoom {
   id: string;
-  referenceCode: string;
-  purpose: string;
-  usageType: string;
-  status: string;
+  code: string;
+  name: string;
+  nameEn: string;
+  nameAr: string;
+  ownerScope: string;
+  facultyId: string | null;
+  normalCapacity: number;
+  examCapacity: number;
+}
+
+interface CalendarEvent {
+  id: string;
+  kind: "RESERVATION" | "OCCUPIED_SLOT";
+  referenceCode?: string;
+  roomId: string;
   startTime: string;
   endTime: string;
-  headcount: number;
-  room: { id: string; code: string; name: string; nameEn: string; nameAr: string };
-  requester?: { fullName: string; role: string } | null;
+  purpose?: string | null;
+  usageType: string;
+  isEmd?: boolean;
+  status?: string;
+  usageStatus: "USED" | "NOT_USED" | "UNKNOWN";
+  sourceSystem?: string;
+  requesterName?: string | null;
+  isOwn?: boolean;
+  anonymized?: boolean;
 }
 
 interface CalendarMaintenance {
   id: string;
-  ticketNumber: string;
-  description: string;
+  ticketNumber?: string;
+  roomId: string;
+  description?: string;
   status: string;
-  urgency: string;
+  urgency?: string;
+  isBlocking?: boolean;
   scheduledStart: string;
   scheduledEnd: string;
-  room: { id: string; code: string; name: string; nameEn: string; nameAr: string };
+}
+
+interface AcademicEntry {
+  id: string;
+  title: string;
+  titleEn: string;
+  titleAr: string;
+  type: string;
+  startDate: string;
+  endDate: string;
 }
 
 const USAGE_COLORS: Record<string, string> = {
   REGULAR_CLASS: "bg-[#F8FAFC] border-[#CBD5E1] text-[#111827]",
   EXAM: "bg-[#FEF2F2] border-[#FECACA] text-[#7F1D1D]",
+  DEFENSE: "bg-[#EEF2FF] border-[#C7D2FE] text-[#3730A3]",
   EVENT: "bg-[#ECFDF5] border-[#A7F3D0] text-[#065F46]",
   MEETING: "bg-[#FFFBEB] border-[#FDE68A] text-[#78350F]",
   FREE_USE: "bg-[#F1F3F5] border-[#CBD2DC] text-[#374151]",
+  EXTERNAL_RENTAL: "bg-[#F3E8FF] border-[#D8B4FE] text-[#6B21A8]",
 };
 
-function startOfDayAlgiers(d: Date): Date {
-  const iso = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Africa/Algiers",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(d);
-  return new Date(`${iso}T00:00:00+01:00`);
-}
-
-function addDays(d: Date, n: number): Date {
-  const next = new Date(d);
-  next.setUTCDate(next.getUTCDate() + n);
-  return next;
-}
-
-function dateKey(d: Date): string {
+function dateKeyAlgiers(d: Date): string {
   return new Intl.DateTimeFormat("en-CA", {
     timeZone: "Africa/Algiers",
     year: "numeric",
@@ -73,413 +88,360 @@ function dateKey(d: Date): string {
   }).format(d);
 }
 
-export function LiveCalendarClient() {
-  const { t, pickName, locale } = useI18n();
+function startOfDayAlgiers(d: Date): Date {
+  return new Date(`${dateKeyAlgiers(d)}T00:00:00+01:00`);
+}
+
+function addDays(d: Date, n: number): Date {
+  const next = new Date(d);
+  next.setUTCDate(next.getUTCDate() + n);
+  return next;
+}
+
+function timeHHMMAlgiers(iso: string): string {
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Africa/Algiers",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(new Date(iso));
+}
+
+export function LiveCalendarClient({
+  publicAnonymous = false,
+  userRole,
+}: {
+  publicAnonymous?: boolean;
+  userId?: string;
+  userRole?: UserRole;
+}) {
+  const { t, pickName } = useI18n();
   const [view, setView] = useState<ViewMode>("week");
   const [anchorDate, setAnchorDate] = useState<Date>(() => startOfDayAlgiers(new Date()));
-
-  const [buildingId, setBuildingId] = useState("");
-  const [unitId, setUnitId] = useState("");
   const [roomId, setRoomId] = useState("");
+  const [usageFilter, setUsageFilter] = useState("");
 
-  const [reservations, setReservations] = useState<CalendarReservation[]>([]);
+  const [rooms, setRooms] = useState<CalendarRoom[]>([]);
+  const [events, setEvents] = useState<CalendarEvent[]>([]);
   const [maintenances, setMaintenances] = useState<CalendarMaintenance[]>([]);
-  const [buildings, setBuildings] = useState<
-    Array<{ id: string; name: string; nameEn: string; nameAr: string }>
-  >([]);
-  const [units, setUnits] = useState<
-    Array<{ id: string; name: string; nameEn: string; nameAr: string }>
-  >([]);
-  const [rooms, setRooms] = useState<
-    Array<{ id: string; code: string; name: string; nameEn: string; nameAr: string }>
-  >([]);
+  const [holidays, setHolidays] = useState<AcademicEntry[]>([]);
+  const [campusNowIso, setCampusNowIso] = useState<string>(new Date().toISOString());
 
   const [sseConnected, setSseConnected] = useState(false);
-  const [selectedEvent, setSelectedEvent] = useState<
-    | { kind: "res"; item: CalendarReservation }
+  const [selected, setSelected] = useState<
+    | { kind: "res"; item: CalendarEvent }
     | { kind: "maint"; item: CalendarMaintenance }
     | null
   >(null);
 
-  const range = useMemo(() => {
-    if (view === "day") {
-      return { start: anchorDate, end: addDays(anchorDate, 1) };
-    }
-    if (view === "week") {
-      const dow = anchorDate.getUTCDay();
-      const start = addDays(anchorDate, -dow);
-      return { start, end: addDays(start, 7) };
-    }
-    const iso = dateKey(anchorDate);
-    const [y, m] = iso.split("-").map(Number);
-    const firstOfMonth = new Date(`${y}-${String(m).padStart(2, "0")}-01T00:00:00+01:00`);
-    const nextMonth =
-      m === 12
-        ? new Date(`${y + 1}-01-01T00:00:00+01:00`)
-        : new Date(`${y}-${String(m + 1).padStart(2, "0")}-01T00:00:00+01:00`);
-    return { start: firstOfMonth, end: nextMonth };
-  }, [view, anchorDate]);
+  const windowRange = useMemo(() => {
+    const start =
+      view === "day"
+        ? anchorDate
+        : view === "week"
+          ? addDays(anchorDate, -anchorDate.getUTCDay())
+          : new Date(`${dateKeyAlgiers(anchorDate).slice(0, 7)}-01T00:00:00+01:00`);
+    const daysCount = view === "day" ? 1 : view === "week" ? 7 : 30;
+    const end = addDays(start, daysCount);
+    const days: Date[] = [];
+    for (let i = 0; i < daysCount; i++) days.push(addDays(start, i));
+    return { start, end, days };
+  }, [anchorDate, view]);
 
   const loadCalendar = useCallback(async () => {
-    const params = new URLSearchParams({
-      start: range.start.toISOString(),
-      end: range.end.toISOString(),
+    const qs = new URLSearchParams({
+      from: windowRange.start.toISOString(),
+      to: windowRange.end.toISOString(),
     });
-    if (buildingId) params.set("buildingId", buildingId);
-    if (unitId) params.set("unitId", unitId);
-    if (roomId) params.set("roomId", roomId);
+    if (roomId) qs.set("roomId", roomId);
 
-    const res = await fetch(`/api/calendar?${params.toString()}`, { cache: "no-store" });
-    if (res.ok) {
-      const data = await res.json();
-      setReservations(data.reservations || []);
-      setMaintenances(data.maintenances || []);
-      setBuildings(data.buildings || []);
-      setUnits(data.units || []);
-      setRooms(data.rooms || []);
-    }
-  }, [range, buildingId, unitId, roomId]);
+    const endpoint = publicAnonymous ? "/api/calendar/public" : "/api/calendar";
+    const res = await fetch(`${endpoint}?${qs.toString()}`);
+    if (!res.ok) return;
+    const data = await res.json();
+    setRooms(data.rooms || []);
+    setEvents(data.events || []);
+    setMaintenances(data.maintenance || data.maintenanceBlocks || []);
+    setHolidays(data.academicCalendar || []);
+    if (data.campusNow) setCampusNowIso(data.campusNow);
+  }, [windowRange.start, windowRange.end, roomId, publicAnonymous]);
 
   useEffect(() => {
-    loadCalendar();
+    void loadCalendar();
   }, [loadCalendar]);
 
   useEffect(() => {
+    if (publicAnonymous) return;
     const es = new EventSource("/api/events");
-    es.addEventListener("connected", () => setSseConnected(true));
-    es.addEventListener("update", () => {
-      loadCalendar();
-    });
-    es.onerror = () => {
-      setSseConnected(false);
+    es.onopen = () => setSseConnected(true);
+    es.onerror = () => setSseConnected(false);
+    es.onmessage = () => {
+      void loadCalendar();
     };
-    return () => {
-      es.close();
-    };
-  }, [loadCalendar]);
+    return () => es.close();
+  }, [loadCalendar, publicAnonymous]);
 
-  function stepPeriod(dir: -1 | 1) {
-    if (view === "day") setAnchorDate((d) => addDays(d, dir));
-    else if (view === "week") setAnchorDate((d) => addDays(d, dir * 7));
-    else {
-      const iso = dateKey(anchorDate);
-      const [y, m] = iso.split("-").map(Number);
-      const target = new Date(Date.UTC(y, m - 1 + dir, 1, 12, 0, 0));
-      setAnchorDate(startOfDayAlgiers(target));
+  const roomMap = useMemo(() => new Map(rooms.map((r) => [r.id, r])), [rooms]);
+  const visibleEvents = useMemo(
+    () => (usageFilter ? events.filter((e) => e.usageStatus === usageFilter) : events),
+    [events, usageFilter]
+  );
+
+  async function submitSelfDeclaration(resId: string, usageStatus: "USED" | "NOT_USED") {
+    const r = await fetch(`/api/reservations/${resId}/usage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ usageStatus }),
+    });
+    if (r.ok) {
+      setSelected(null);
+      await loadCalendar();
     }
   }
 
-  const daysToRender = useMemo(() => {
-    const list: Date[] = [];
-    let cur = new Date(range.start);
-    while (cur < range.end && list.length < 35) {
-      list.push(new Date(cur));
-      cur = addDays(cur, 1);
-    }
-    return list;
-  }, [range]);
+  const canBook =
+    !publicAnonymous &&
+    userRole &&
+    !["STUDENT", "MAINTENANCE_MANAGER", "MAINTENANCE_AGENT", "ATS_STAFF"].includes(userRole);
 
   return (
     <div className="space-y-5">
       <PageHeader
-        title={
-          <span className="flex flex-wrap items-center gap-3">
-            <span>{t("cal.title")}</span>
+        title={publicAnonymous ? t("cal.publicMode") : t("nav.calendar")}
+        subtitle={
+          publicAnonymous
+            ? "M4 — Occupation anonyme en temps réel (zéro donnée personnelle)."
+            : "Calendrier live (SSE) avec distinction réservé vs utilisation réelle (RG-11)."
+        }
+        leading={<CalendarDays className="w-6 h-6 text-[#B91C1C]" />}
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
             <span
-              data-testid="sse-status"
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border ${
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold border ${
                 sseConnected
-                  ? "bg-emerald-50/90 text-emerald-800 border-emerald-200"
-                  : "bg-amber-50/90 text-amber-800 border-amber-200"
+                  ? "bg-[#ECFDF5] text-[#065F46] border-[#A7F3D0]"
+                  : "bg-[#F1F3F5] text-[#4B5563] border-[#CBD2DC]"
               }`}
             >
-              <Radio className="w-3 h-3" />
-              <span>{sseConnected ? t("cal.liveConnected") : t("cal.liveReconnecting")}</span>
+              <Radio className="w-3.5 h-3.5" />
+              {sseConnected ? "Live SSE" : "Sync"}
             </span>
-          </span>
+            {canBook && (
+              <ButtonLink href="/reservations/new" variant="primary" size="sm">
+                {t("dash.bookRoom")}
+              </ButtonLink>
+            )}
+          </div>
         }
-        actions={
+      />
+
+      <SurfaceCard className="p-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() =>
+              setAnchorDate(addDays(anchorDate, view === "day" ? -1 : view === "week" ? -7 : -30))
+            }
+          >
+            <ChevronLeft className="w-4 h-4" />
+          </Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => setAnchorDate(startOfDayAlgiers(new Date(campusNowIso)))}
+          >
+            Aujourd&apos;hui
+          </Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() =>
+              setAnchorDate(addDays(anchorDate, view === "day" ? 1 : view === "week" ? 7 : 30))
+            }
+          >
+            <ChevronRight className="w-4 h-4" />
+          </Button>
           <SegmentedControl
             value={view}
             onChange={setView}
             options={[
-              { value: "day", label: t("cal.day") },
-              { value: "week", label: t("cal.week") },
-              { value: "month", label: t("cal.month") },
+              { value: "day", label: "Jour" },
+              { value: "week", label: "Semaine" },
+              { value: "month", label: "Mois" },
             ]}
           />
-        }
-      />
-
-      {/* Floating Glass Calendar Control Toolbar */}
-      <div className="surface-card rounded-xl p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            onClick={() => stepPeriod(-1)}
-            aria-label={t("cal.prev")}
-          >
-            <ChevronLeft className="w-4 h-4 rtl:rotate-180" />
-          </Button>
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            onClick={() => setAnchorDate(startOfDayAlgiers(new Date()))}
-          >
-            {t("cal.today")}
-          </Button>
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            onClick={() => stepPeriod(1)}
-            aria-label={t("cal.next")}
-          >
-            <ChevronRight className="w-4 h-4 rtl:rotate-180" />
-          </Button>
-          <span className="ms-2 text-sm font-bold text-slate-900 capitalize">
-            {range.start.toLocaleDateString(locale, { month: "long", year: "numeric" })}
-          </span>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-          <select
-            value={buildingId}
-            onChange={(e) => {
-              setBuildingId(e.target.value);
-              setRoomId("");
-            }}
-            className={compactInputCls}
-          >
-            <option value="">{t("cal.allBuildings")}</option>
-            {buildings.map((b) => (
-              <option key={b.id} value={b.id}>
-                {pickName(b)}
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={unitId}
-            onChange={(e) => setUnitId(e.target.value)}
-            className={compactInputCls}
-          >
-            <option value="">{t("cal.allUnits")}</option>
-            {units.map((u) => (
-              <option key={u.id} value={u.id}>
-                {pickName(u)}
-              </option>
-            ))}
-          </select>
-
+        <div className="flex flex-wrap items-center gap-2">
           <select
             value={roomId}
             onChange={(e) => setRoomId(e.target.value)}
-            className={compactInputCls}
+            className={`${selectCls} w-52`}
           >
-            <option value="">{t("cal.allRooms")}</option>
+            <option value="">Toutes les salles ({rooms.length})</option>
             {rooms.map((r) => (
               <option key={r.id} value={r.id}>
                 {r.code} — {pickName(r)}
               </option>
             ))}
           </select>
-        </div>
-      </div>
 
-      {/* Legend */}
-      <SurfaceCard className="px-4 py-2.5 flex flex-wrap items-center gap-2 text-xs">
-        <span className="font-semibold text-slate-700 me-1">{t("cal.legend")}:</span>
-        {Object.keys(USAGE_COLORS).map((u) => (
-          <span
-            key={u}
-            className={`px-2 py-0.5 rounded-md border font-semibold ${USAGE_COLORS[u]}`}
+          <select
+            value={usageFilter}
+            onChange={(e) => setUsageFilter(e.target.value)}
+            className={`${selectCls} w-44`}
           >
-            {t(`usage.${u}`)}
-          </span>
-        ))}
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-dashed border-orange-400 bg-orange-100 text-orange-950 font-semibold">
-          <Wrench className="w-3 h-3" />
-          <span>{t("cal.maintenanceBlock")}</span>
-        </span>
+            <option value="">Tout usage réel</option>
+            <option value="USED">{t("usageDecl.USED")}</option>
+            <option value="NOT_USED">{t("usageDecl.NOT_USED")}</option>
+            <option value="UNKNOWN">{t("usageDecl.UNKNOWN")}</option>
+          </select>
+        </div>
       </SurfaceCard>
 
-      {/* Grid View */}
-      <div
-        className={`grid gap-3 ${
-          view === "day"
-            ? "grid-cols-1"
-            : view === "week"
-              ? "grid-cols-1 md:grid-cols-7"
-              : "grid-cols-2 sm:grid-cols-4 lg:grid-cols-7"
-        }`}
-      >
-        {daysToRender.map((day) => {
-          const dk = dateKey(day);
-          const dayStart = day.getTime();
-          const dayEnd = addDays(day, 1).getTime();
+      {holidays.length > 0 && (
+        <div className="flex flex-wrap gap-2">
+          {holidays.map((h) => (
+            <span
+              key={h.id}
+              className="px-3 py-1 rounded-lg bg-[#FFFBEB] border border-[#FDE68A] text-xs font-semibold text-[#92400E]"
+            >
+              {h.type}: {h.title} ({h.startDate} → {h.endDate})
+            </span>
+          ))}
+        </div>
+      )}
 
-          const dayRes = reservations.filter((r) => {
-            const s = new Date(r.startTime).getTime();
-            const e = new Date(r.endTime).getTime();
-            return s < dayEnd && e > dayStart && r.status !== "CANCELLED" && r.status !== "REFUSED";
-          });
-
-          const dayMaint = maintenances.filter((m) => {
-            const s = new Date(m.scheduledStart).getTime();
-            const e = new Date(m.scheduledEnd).getTime();
-            return s < dayEnd && e > dayStart;
-          });
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-7 gap-3">
+        {windowRange.days.map((day) => {
+          const dk = dateKeyAlgiers(day);
+          const dayEvents = visibleEvents.filter((ev) => dateKeyAlgiers(new Date(ev.startTime)) === dk);
+          const dayMaint = maintenances.filter(
+            (m) => m.scheduledStart && dateKeyAlgiers(new Date(m.scheduledStart)) === dk
+          );
 
           return (
-            <SurfaceCard
-              key={dk}
-              className="p-3 min-h-[150px] flex flex-col gap-2"
-            >
-              <div className="flex items-center justify-between border-b border-slate-100 pb-1.5">
-                <span className="text-xs font-bold text-slate-800">
-                  {day.toLocaleDateString(locale, {
-                    weekday: "short",
-                    day: "numeric",
-                    month: "short",
-                  })}
-                </span>
-                <span className="text-[11px] font-semibold text-slate-400 ltr-code">
-                  {dayRes.length + dayMaint.length}
-                </span>
+            <SurfaceCard key={dk} className="p-3 space-y-2 min-h-[180px]">
+              <div className="pb-1.5 border-b border-[#E2E5EA] flex items-center justify-between text-xs font-bold text-[#111827]">
+                <span className="ltr-code">{dk}</span>
+                <span className="text-[#6B7280]">{dayEvents.length + dayMaint.length}</span>
               </div>
 
-              <div className="space-y-1.5 overflow-y-auto max-h-72">
-                {dayMaint.map((m) => (
+              {dayMaint.map((m) => {
+                const rm = roomMap.get(m.roomId);
+                return (
                   <button
                     key={m.id}
                     type="button"
-                    onClick={() => setSelectedEvent({ kind: "maint", item: m })}
-                    className="w-full text-start p-2 rounded-xl border border-dashed border-orange-400 bg-orange-50 hover:bg-orange-100 text-xs ui-transition cursor-pointer"
+                    onClick={() => setSelected({ kind: "maint", item: m })}
+                    className="w-full text-start p-2 rounded-lg bg-[#FFF7ED] border border-[#FED7AA] text-xs cursor-pointer hover:opacity-90"
                   >
-                    <div className="flex items-center gap-1 font-bold text-orange-950">
-                      <Wrench className="w-3 h-3 shrink-0" />
-                      <span className="ltr-code">{m.room.code}</span>
-                      <span className="ltr-code text-[10px]">({m.ticketNumber})</span>
+                    <div className="font-bold text-[#9A3412] flex items-center gap-1">
+                      <Wrench className="w-3 h-3" /> {rm?.code ?? m.roomId}
                     </div>
-                    <div className="text-[11px] text-orange-900 truncate">{m.description}</div>
-                    <div className="text-[10px] text-orange-700 ltr-code">
-                      {new Date(m.scheduledStart).toLocaleTimeString(locale, {
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })}{" "}
-                      →{" "}
-                      {new Date(m.scheduledEnd).toLocaleTimeString(locale, {
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })}
+                    <div className="text-[11px] text-[#7C2D12] ltr-code">
+                      {timeHHMMAlgiers(m.scheduledStart)}–{timeHHMMAlgiers(m.scheduledEnd)}
                     </div>
                   </button>
-                ))}
+                );
+              })}
 
-                {dayRes.map((r) => (
+              {dayEvents.map((ev) => {
+                const rm = roomMap.get(ev.roomId);
+                const cls = USAGE_COLORS[ev.usageType] || USAGE_COLORS.REGULAR_CLASS;
+                return (
                   <button
-                    key={r.id}
+                    key={ev.id}
                     type="button"
-                    onClick={() => setSelectedEvent({ kind: "res", item: r })}
-                    className={`w-full text-start p-2 rounded-xl border text-xs ui-transition cursor-pointer hover:brightness-95 ${
-                      USAGE_COLORS[r.usageType] || USAGE_COLORS.FREE_USE
-                    } ${r.status === "REQUESTED" ? "border-dashed opacity-85" : ""}`}
+                    onClick={() => setSelected({ kind: "res", item: ev })}
+                    className={`w-full text-start p-2 rounded-lg border text-xs cursor-pointer hover:shadow-xs ${cls}`}
                   >
                     <div className="flex items-center justify-between gap-1 font-bold">
-                      <span className="ltr-code">{r.room.code}</span>
-                      <span className="text-[10px] ltr-code">
-                        {new Date(r.startTime).toLocaleTimeString(locale, {
-                          hour: "2-digit",
-                          minute: "2-digit",
-                        })}
+                      <span className="ltr-code">{rm?.code ?? ev.roomId}</span>
+                      <span className="text-[10px]">
+                        {ev.usageStatus === "USED"
+                          ? "✓"
+                          : ev.usageStatus === "NOT_USED"
+                            ? "✗"
+                            : "?"}
                       </span>
                     </div>
-                    <div className="font-semibold truncate">{r.purpose}</div>
-                    <div className="text-[10px] opacity-80 truncate">
-                      {t(`resStatus.${r.status}`)}
-                      {r.requester ? ` · ${r.requester.fullName}` : ""}
+                    <div className="text-[11px] ltr-code">
+                      {timeHHMMAlgiers(ev.startTime)}–{timeHHMMAlgiers(ev.endTime)}
+                    </div>
+                    <div className="text-[11px] truncate">
+                      {ev.anonymized ? t(`usage.${ev.usageType}`) : ev.purpose || t(`usage.${ev.usageType}`)}
                     </div>
                   </button>
-                ))}
-              </div>
+                );
+              })}
             </SurfaceCard>
           );
         })}
       </div>
 
-      {/* Liquid Glass Event Detail Modal */}
       <GlassModal
-        open={Boolean(selectedEvent)}
-        onClose={() => setSelectedEvent(null)}
-        maxWidth="max-w-md"
-        badge={
-          selectedEvent ? (
-            <span className="inline-block text-xs font-bold px-2 py-0.5 rounded-md bg-slate-900/[0.06] text-slate-800 ltr-code">
-              {selectedEvent.kind === "res"
-                ? selectedEvent.item.referenceCode
-                : selectedEvent.item.ticketNumber}
-            </span>
-          ) : null
-        }
+        open={Boolean(selected)}
+        onClose={() => setSelected(null)}
         title={
-          selectedEvent
-            ? selectedEvent.kind === "res"
-              ? selectedEvent.item.purpose
-              : t("cal.maintenanceBlock")
-            : undefined
+          selected?.kind === "res"
+            ? `${roomMap.get(selected.item.roomId)?.code ?? ""} — ${t(`usage.${selected.item.usageType}`)}`
+            : selected?.kind === "maint"
+              ? `Maintenance — ${roomMap.get(selected.item.roomId)?.code ?? ""}`
+              : ""
         }
       >
-        {selectedEvent?.kind === "res" && (
+        {selected?.kind === "res" && (
           <div className="space-y-3 text-sm">
-            <div className="flex items-center gap-2">
-              <StatusBadge kind="reservation" value={selectedEvent.item.status} />
-              <span className="text-xs font-medium text-slate-600">
-                {t(`usage.${selectedEvent.item.usageType}`)}
-              </span>
+            <div className="flex flex-wrap gap-2">
+              {selected.item.status && <StatusBadge kind="reservation" value={selected.item.status} />}
+              <StatusBadge kind="usage" value={selected.item.usageStatus} />
             </div>
-            <div className="text-xs text-slate-700">
-              <span className="ltr-code font-bold text-slate-900">
-                {selectedEvent.item.room.code}
-              </span>{" "}
-              — {pickName(selectedEvent.item.room)}
+            <div className="text-xs text-[#4B5563] ltr-code">
+              {new Date(selected.item.startTime).toLocaleString()} →{" "}
+              {new Date(selected.item.endTime).toLocaleTimeString()}
             </div>
-            <div className="text-xs text-slate-600 ltr-code">
-              {new Date(selectedEvent.item.startTime).toLocaleString(locale, {
-                dateStyle: "short",
-                timeStyle: "short",
-              })}{" "}
-              →{" "}
-              {new Date(selectedEvent.item.endTime).toLocaleTimeString(locale, {
-                timeStyle: "short",
-              })}
-            </div>
-            {selectedEvent.item.requester && (
-              <div className="pt-2">
-                <ButtonLink href={`/reservations/${selectedEvent.item.id}`} variant="primary" size="sm">
-                  {t("common.details")}
-                </ButtonLink>
-              </div>
+            {!selected.item.anonymized && selected.item.purpose && (
+              <p className="text-sm text-[#111827]">{selected.item.purpose}</p>
             )}
+            {selected.item.requesterName && (
+              <div className="text-xs text-[#4B5563]">Demandeur : {selected.item.requesterName}</div>
+            )}
+            {selected.item.isOwn &&
+              selected.item.status === "CONFIRMED" &&
+              selected.item.usageStatus === "UNKNOWN" &&
+              new Date(selected.item.endTime) <= new Date(campusNowIso) && (
+                <div className="pt-3 border-t border-[#E2E5EA] space-y-2">
+                  <div className="text-xs font-bold text-[#92400E]">{t("cal.declareUsage")} :</div>
+                  <div className="flex gap-2">
+                    <Button
+                      size="sm"
+                      variant="success"
+                      onClick={() => submitSelfDeclaration(selected.item.id, "USED")}
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" /> Utilisée
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      onClick={() => submitSelfDeclaration(selected.item.id, "NOT_USED")}
+                    >
+                      <XCircle className="w-3.5 h-3.5" /> Non utilisée
+                    </Button>
+                  </div>
+                </div>
+              )}
           </div>
         )}
-        {selectedEvent?.kind === "maint" && (
-          <div className="space-y-3 text-sm">
-            <StatusBadge kind="maintenance" value={selectedEvent.item.status} />
-            <p className="text-xs text-slate-700">{selectedEvent.item.description}</p>
-            <div className="text-xs text-slate-600">
-              <span className="ltr-code font-bold text-slate-900">
-                {selectedEvent.item.room.code}
-              </span>
+        {selected?.kind === "maint" && (
+          <div className="space-y-2 text-sm">
+            <StatusBadge kind="maintenance" value={selected.item.status} />
+            <div className="text-xs text-[#4B5563] ltr-code">
+              {new Date(selected.item.scheduledStart).toLocaleString()} →{" "}
+              {new Date(selected.item.scheduledEnd).toLocaleTimeString()}
             </div>
-            <div className="pt-2">
-              <ButtonLink href={`/maintenance/${selectedEvent.item.id}`} variant="warning" size="sm">
-                {t("common.details")}
-              </ButtonLink>
-            </div>
+            {selected.item.description && <p>{selected.item.description}</p>}
           </div>
         )}
       </GlassModal>

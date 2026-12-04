@@ -14,10 +14,13 @@ import {
   DoorOpen,
   FileSpreadsheet,
   Globe,
+  Layers,
   LayoutDashboard,
   LogOut,
   Menu,
+  Package,
   Scale,
+  Settings,
   ShieldCheck,
   Wrench,
   X,
@@ -77,45 +80,59 @@ export function AppShell({
 
   const isRectorate = user.role === "RECTORATE";
   const isFaculty = user.role === "FACULTY";
+  const isRoomManager = user.role === "FACULTY_ROOM_MANAGER";
+  const isMaintManager = user.role === "MAINTENANCE_MANAGER";
+  const isMaintAgent = user.role === "MAINTENANCE_AGENT" || user.role === "ATS_STAFF";
   const isDeptHead = user.role === "DEPT_HEAD";
-  const isAts = user.role === "ATS_STAFF";
-  const canBook = ["STUDENT", "TEACHER", "DEPT_HEAD", "LAB_DIRECTOR"].includes(user.role);
-  const canReportFault = !isRectorate;
+  const isLabDirector = user.role === "LAB_DIRECTOR";
+  const isStudent = user.role === "STUDENT";
+  const canBook =
+    !isStudent && !isMaintManager && !isMaintAgent;
+  const canReportFault = true;
 
-  // Build role-accurate navigation strictly aligned with UBMA Patrex policy
-  const mainNav = isRectorate
-    ? [
-        { href: "/", label: t("nav.dashboard"), icon: LayoutDashboard },
-        { href: "/reports", label: t("nav.reports"), icon: BarChart3 },
-      ]
-    : [
-        { href: "/", label: t("nav.dashboard"), icon: LayoutDashboard },
-        { href: "/rooms", label: t("nav.rooms"), icon: DoorOpen },
-        ...(canBook ? [{ href: "/reservations", label: t("nav.myReservations"), icon: CheckSquare }] : []),
-        { href: "/calendar", label: t("nav.calendar"), icon: CalendarDays },
-        { href: "/maintenance", label: t("nav.maintenance"), icon: Wrench },
-        {
-          href: "/notifications",
-          label: t("nav.notifications"),
-          icon: Bell,
-          badge: unreadNotifications > 0 ? unreadNotifications : undefined,
-        },
-      ];
+  const mainNav = [
+    { href: "/", label: t("nav.dashboard"), icon: LayoutDashboard },
+    { href: "/rooms", label: t("nav.rooms"), icon: DoorOpen },
+    ...(canBook ? [{ href: "/reservations", label: t("nav.myReservations"), icon: CheckSquare }] : []),
+    { href: "/calendar", label: t("nav.calendar"), icon: CalendarDays },
+    { href: "/maintenance", label: t("nav.maintenance"), icon: Wrench },
+    {
+      href: "/notifications",
+      label: t("nav.notifications"),
+      icon: Bell,
+      badge: unreadNotifications > 0 ? unreadNotifications : undefined,
+    },
+  ];
 
-  const adminNav = isRectorate
-    ? []
-    : [
-        ...(isDeptHead ? [{ href: "/approvals", label: t("nav.approvals"), icon: ShieldCheck }] : []),
-        ...(isDeptHead ? [{ href: "/arbitration", label: t("nav.arbitration"), icon: Scale }] : []),
-        ...(isFaculty || isDeptHead || isAts
-          ? [{ href: "/reports", label: t("nav.reports"), icon: BarChart3 }]
-          : []),
-        ...(isAts || isFaculty ? [{ href: "/property", label: t("nav.property"), icon: Building2 }] : []),
-        ...(isAts || user.role === "LAB_DIRECTOR"
-          ? [{ href: "/contracts", label: t("nav.contracts"), icon: FileSpreadsheet }]
-          : []),
-        ...(isAts || isDeptHead ? [{ href: "/integrations", label: t("nav.integrations"), icon: Code2 }] : []),
-      ];
+  const adminNav = [
+    ...(isDeptHead || isRoomManager || isRectorate
+      ? [{ href: "/approvals", label: t("nav.approvals"), icon: ShieldCheck }]
+      : []),
+    ...(isDeptHead || isFaculty || isRoomManager || isRectorate
+      ? [{ href: "/arbitration", label: t("nav.arbitration"), icon: Scale }]
+      : []),
+    ...(isFaculty || isRoomManager || isDeptHead || isRectorate
+      ? [{ href: "/allocations", label: t("nav.allocations"), icon: Layers }]
+      : []),
+    ...(isFaculty || isRoomManager || isMaintManager || isRectorate
+      ? [{ href: "/inventory", label: t("nav.inventory"), icon: Package }]
+      : []),
+    ...(isRectorate || isFaculty || isRoomManager || isDeptHead || isMaintManager
+      ? [{ href: "/reports", label: t("nav.reports"), icon: BarChart3 }]
+      : []),
+    ...(isRectorate || isFaculty || isRoomManager || isMaintManager
+      ? [{ href: "/property", label: t("nav.property"), icon: Building2 }]
+      : []),
+    ...(isMaintManager || isLabDirector
+      ? [{ href: "/contracts", label: t("nav.contracts"), icon: FileSpreadsheet }]
+      : []),
+    ...(isRectorate || isFaculty || isRoomManager || isDeptHead
+      ? [{ href: "/integrations", label: t("nav.integrations"), icon: Code2 }]
+      : []),
+    ...(isRectorate || isFaculty || isMaintManager
+      ? [{ href: "/settings", label: t("nav.settings"), icon: Settings }]
+      : []),
+  ];
 
   async function handleLogout() {
     await fetch("/api/auth/logout", { method: "POST" });

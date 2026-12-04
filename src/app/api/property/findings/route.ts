@@ -32,7 +32,12 @@ export async function POST(req: NextRequest) {
     prisma.conditionReport.findUnique({ where: { id: parsed.data.reportId }, select: { facultyId: true } }),
     prisma.building.findUnique({ where: { id: parsed.data.buildingId }, select: { facultyId: true } }),
   ]);
-  if (!report || !building || report.facultyId !== user.facultyId || building.facultyId !== user.facultyId) {
+  if (
+    !report ||
+    !building ||
+    (user.role !== "RECTORATE" &&
+      (report.facultyId !== user.facultyId || building.facultyId !== user.facultyId))
+  ) {
     return NextResponse.json({ error: "Forbidden: cross-faculty property target" }, { status: 403 });
   }
 

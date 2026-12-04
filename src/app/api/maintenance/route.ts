@@ -15,19 +15,23 @@ export async function GET(req: NextRequest) {
   const user = await getSessionUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  if (user.role === "RECTORATE") {
-    return NextResponse.json(
-      { error: "Forbidden: Rectorate sees aggregate maintenance counts only" },
-      { status: 403 }
-    );
-  }
-
   const scope = req.nextUrl.searchParams.get("scope") || "all";
 
   let where: Prisma.MaintenanceTicketWhereInput = {};
   if (scope === "mine" || user.role === "STUDENT" || user.role === "TEACHER") {
     where = { reporterId: user.id };
-  } else if (user.role === "ATS_STAFF" || user.role === "FACULTY") {
+  } else if (user.role === "RECTORATE") {
+    where = {};
+  } else if (
+    user.role === "MAINTENANCE_MANAGER" ||
+    user.role === "MAINTENANCE_AGENT" ||
+    user.role === "ATS_STAFF"
+  ) {
+    where =
+      user.unitType === "RECTORATE"
+        ? { room: { ownerScope: "RECTORATE" } }
+        : { room: { facultyId: user.facultyId || "__none__" } };
+  } else if (user.role === "FACULTY" || user.role === "FACULTY_ROOM_MANAGER") {
     where = { room: { facultyId: user.facultyId || "__none__" } };
   } else if (user.role === "DEPT_HEAD" || user.role === "LAB_DIRECTOR") {
     where = {
@@ -48,17 +52,20 @@ export async function GET(req: NextRequest) {
           name: true,
           nameEn: true,
           nameAr: true,
+          ownerScope: true,
           facultyId: true,
           responsibleUnitId: true,
           responsibleStaffId: true,
           building: { select: { name: true } },
         },
       },
+      inventoryItem: { select: { id: true, inventoryCode: true, description: true } },
+      assignedAgent: { select: { id: true, fullName: true } },
       reporter: { select: { id: true, fullName: true, role: true } },
       _count: { select: { affectedReservations: true } },
     },
-    orderBy: { createdAt: "desc" },
-    take: 100,
+    orderBy: [{ dueAt: "asc" }, { createdAt: "desc" }],
+    take: 120,
   });
 
   const filtered = tickets.filter((t) => canReadMaintenanceTicket(user, t));
@@ -88,10 +95,12 @@ export async function POST(req: NextRequest) {
 
   const contentType = req.headers.get("content-type") || "";
   let roomId = "";
+  let inventoryItemId: string | null = null;
   let description = "";
   let urgency: UrgencyLevel = "MEDIUM";
   let interventionType: MaintenanceInterventionType = "CORRECTIVE";
   let category: TicketCategory = "OTHER";
+  let isBlocking: boolean | undefined;
   let photoPath: string | null = null;
 
   const validCategories: TicketCategory[] = [
@@ -109,6 +118,8 @@ export async function POST(req: NextRequest) {
   if (contentType.includes("multipart/form-data")) {
     const form = await req.formData();
     roomId = String(form.get("roomId") || "");
+    const itemRaw = String(form.get("inventoryItemId") || "").trim();
+    inventoryItemId = itemRaw || null;
     description = String(form.get("description") || "").trim();
     const urgStr = String(form.get("urgency") || "MEDIUM") as UrgencyLevel;
     if (["LOW", "MEDIUM", "HIGH", "CRITICAL"].includes(urgStr)) urgency = urgStr;
@@ -116,6 +127,8 @@ export async function POST(req: NextRequest) {
     if (["CORRECTIVE", "PREVENTIVE"].includes(itStr)) interventionType = itStr;
     const catStr = String(form.get("category") || "OTHER") as TicketCategory;
     if (validCategories.includes(catStr)) category = catStr;
+    const blockRaw = form.get("isBlocking");
+    if (blockRaw !== null) isBlocking = String(blockRaw) !== "false";
 
     const file = form.get("photo");
     if (file && file instanceof File && file.size > 0) {
@@ -127,6 +140,7 @@ export async function POST(req: NextRequest) {
     const body = await req.json().catch(() => null);
     if (!body) return NextResponse.json({ error: "Invalid request" }, { status: 400 });
     roomId = String(body.roomId || "");
+    inventoryItemId = body.inventoryItemId ? String(body.inventoryItemId) : null;
     description = String(body.description || "").trim();
     if (["LOW", "MEDIUM", "HIGH", "CRITICAL"].includes(body.urgency)) {
       urgency = body.urgency;
@@ -136,6 +150,9 @@ export async function POST(req: NextRequest) {
     }
     if (validCategories.includes(body.category)) {
       category = body.category;
+    }
+    if (typeof body.isBlocking === "boolean") {
+      isBlocking = body.isBlocking;
     }
   }
 
@@ -148,10 +165,12 @@ export async function POST(req: NextRequest) {
 
   const result = await createMaintenanceTicket(user, {
     roomId,
+    inventoryItemId,
     description,
     urgency,
     interventionType,
     category,
+    isBlocking,
     photoPath,
   });
 

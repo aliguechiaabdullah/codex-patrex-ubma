@@ -18,10 +18,49 @@ export function StatusBadge({
   kind,
   value,
 }: {
-  kind: "reservation" | "room" | "maintenance" | "urgency" | "arbitration" | "r7" | "allocation";
+  kind:
+    | "reservation"
+    | "room"
+    | "maintenance"
+    | "urgency"
+    | "arbitration"
+    | "r7"
+    | "allocation"
+    | "usage"
+    | "semesterAlloc";
   value: string;
 }) {
   const { t } = useI18n();
+
+  if (kind === "usage") {
+    const map: Record<string, { cls: string; Icon: typeof CheckCircle2; labelKey: string }> = {
+      USED: { cls: "bg-[#ECFDF5] text-[#065F46] border-[#A7F3D0]", Icon: CheckCircle2, labelKey: "usageDecl.USED" },
+      NOT_USED: { cls: "bg-[#FEF2F2] text-[#991B1B] border-[#FECACA]", Icon: XCircle, labelKey: "usageDecl.NOT_USED" },
+      UNKNOWN: { cls: "bg-[#F1F3F5] text-[#4B5563] border-[#CBD2DC]", Icon: Clock, labelKey: "usageDecl.UNKNOWN" },
+    };
+    const cfg = map[value] || map.UNKNOWN;
+    return (
+      <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-xs font-semibold border whitespace-nowrap ${cfg.cls}`}>
+        <cfg.Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+        <span>{t(cfg.labelKey)}</span>
+      </span>
+    );
+  }
+
+  if (kind === "semesterAlloc") {
+    const pub = value === "PUBLISHED";
+    return (
+      <span
+        className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-xs font-semibold border whitespace-nowrap ${
+          pub
+            ? "bg-[#ECFDF5] text-[#065F46] border-[#A7F3D0]"
+            : "bg-[#FFFBEB] text-[#92400E] border-[#FDE68A]"
+        }`}
+      >
+        <span>{t(`semStatus.${value}`)}</span>
+      </span>
+    );
+  }
 
   if (kind === "allocation") {
     const allocated = value === "ALLOCATED";
@@ -64,6 +103,11 @@ export function StatusBadge({
         cls: "bg-[#F1F3F5] text-[#374151] border-[#CBD2DC]",
         Icon: Ban,
         labelKey: "resStatus.CANCELLED",
+      },
+      DISPLACED: {
+        cls: "bg-[#FFF7ED] text-[#9A3412] border-[#FED7AA]",
+        Icon: AlertTriangle,
+        labelKey: "resStatus.DISPLACED",
       },
     };
     const cfg = map[value] || map.REQUESTED;

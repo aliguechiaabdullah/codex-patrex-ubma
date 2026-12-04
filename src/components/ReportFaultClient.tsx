@@ -26,6 +26,9 @@ export function ReportFaultClient() {
   const { t, pickName } = useI18n();
   const [rooms, setRooms] = useState<RoomOpt[]>([]);
   const [roomId, setRoomId] = useState("");
+  const [inventoryItems, setInventoryItems] = useState<Array<{ id: string; inventoryCode: string; description: string }>>([]);
+  const [inventoryItemId, setInventoryItemId] = useState("");
+  const [isBlocking, setIsBlocking] = useState(true);
   const [description, setDescription] = useState("");
   const [urgency, setUrgency] = useState<"LOW" | "MEDIUM" | "HIGH" | "CRITICAL">("HIGH");
   const [category, setCategory] = useState("OTHER");
@@ -50,6 +53,15 @@ export function ReportFaultClient() {
       });
   }, []);
 
+  useEffect(() => {
+    if (!roomId) return;
+    setInventoryItemId("");
+    fetch(`/api/inventory?roomId=${roomId}`)
+      .then((r) => (r.ok ? r.json() : { items: [] }))
+      .then((d) => setInventoryItems(d.items || []))
+      .catch(() => setInventoryItems([]));
+  }, [roomId]);
+
   function onPhotoChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0] || null;
     setPhotoFile(file);
@@ -67,6 +79,8 @@ export function ReportFaultClient() {
 
     const fd = new FormData();
     fd.append("roomId", roomId);
+    if (inventoryItemId) fd.append("inventoryItemId", inventoryItemId);
+    fd.append("isBlocking", String(isBlocking));
     fd.append("description", description);
     fd.append("urgency", urgency);
     fd.append("category", category);
@@ -160,6 +174,36 @@ export function ReportFaultClient() {
               ))}
             </select>
           </div>
+
+          {inventoryItems.length > 0 && (
+            <div>
+              <label htmlFor="fault-item" className={labelCls}>
+                Équipement R7 concerné (optionnel)
+              </label>
+              <select
+                id="fault-item"
+                value={inventoryItemId}
+                onChange={(e) => setInventoryItemId(e.target.value)}
+                className={selectCls}
+              >
+                <option value="">Panne générale / Autre équipement</option>
+                {inventoryItems.map((it) => (
+                  <option key={it.id} value={it.id}>
+                    {it.inventoryCode} — {it.description}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#374151] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={isBlocking}
+              onChange={(e) => setIsBlocking(e.target.checked)}
+            />
+            Panne bloquante (empêche l&apos;usage normal de la salle)
+          </label>
 
           <div>
             <label htmlFor="fault-desc" className={labelCls}>

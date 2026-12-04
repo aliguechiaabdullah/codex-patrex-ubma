@@ -298,13 +298,16 @@ export function ReportsClient() {
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
             <SurfaceCard className="p-4">
               <div className="text-[11px] font-semibold text-[#4B5563]">
-                {t("rep.reservedOccupancyLabel")}
+                {t("rep.reservedOccupancyLabel")} / Réel (RG-11)
               </div>
               <div className="block text-2xl font-bold text-[#047857] mt-1 ltr-code" data-testid="kpi-occupancy">
                 {dashboard.kpis.occupancyRate === null ? "N/A" : `${dashboard.kpis.occupancyRate}%`}
+                <span className="text-sm font-semibold text-[#B91C1C] ms-1.5">
+                  / {dashboard.kpis.actualOccupancyRate === null ? "N/A" : `${dashboard.kpis.actualOccupancyRate}%`}
+                </span>
               </div>
               <div className="text-[11px] text-[#4B5563] mt-1 ltr-code">
-                {dashboard.kpis.totalBookedHours}h / {dashboard.kpis.totalOpeningHours}h
+                Rés: {dashboard.kpis.totalBookedHours}h · Réel: {dashboard.kpis.totalUsedHours}h / {dashboard.kpis.totalOpeningHours}h
               </div>
             </SurfaceCard>
 

@@ -24,10 +24,17 @@ interface TicketDetailResponse {
     photoPath: string | null;
     status: string;
     progressPercent: number;
+    isBlocking: boolean;
+    slaHours: number;
+    dueAt: string | null;
+    escalationLevel: number;
+    isRecurrentAlert: boolean;
     scheduledStart: string | null;
     scheduledEnd: string | null;
     providerType: string | null;
     providerName: string | null;
+    assignedAgent: { id: string; fullName: string } | null;
+    inventoryItem: { id: string; inventoryCode: string; description: string } | null;
     quoteAmount: number | null;
     quoteCurrency: string;
     r7Decision: string | null;
@@ -66,8 +73,11 @@ interface TicketDetailResponse {
       }>;
     }>;
   };
+  availableAgents?: Array<{ id: string; fullName: string }>;
   permissions: {
     canManage: boolean;
+    canSchedule?: boolean;
+    canExecute?: boolean;
     canViewCosts: boolean;
     canDecideR7: boolean;
   };
@@ -84,6 +94,8 @@ export function MaintenanceDetailClient({ ticketId }: { ticketId: string }) {
   const [schedEnd, setSchedEnd] = useState("13:00");
   const [providerType, setProviderType] = useState<"INTERNAL" | "EXTERNAL">("EXTERNAL");
   const [providerName, setProviderName] = useState("ClimTech Algérie");
+  const [isBlocking, setIsBlocking] = useState(true);
+  const [assignedAgentId, setAssignedAgentId] = useState("");
   const [quoteAmount, setQuoteAmount] = useState("25000");
 
   async function load() {
@@ -94,6 +106,8 @@ export function MaintenanceDetailClient({ ticketId }: { ticketId: string }) {
       setData(json);
       if (json.ticket.providerName) setProviderName(json.ticket.providerName);
       if (json.ticket.quoteAmount !== null) setQuoteAmount(String(json.ticket.quoteAmount));
+      setIsBlocking(json.ticket.isBlocking);
+      setAssignedAgentId(json.ticket.assignedAgent?.id ?? "");
     }
     setLoading(false);
   }
@@ -113,6 +127,8 @@ export function MaintenanceDetailClient({ ticketId }: { ticketId: string }) {
         scheduledEnd: `${schedDate}T${schedEnd}:00+01:00`,
         providerType,
         providerName,
+        isBlocking,
+        assignedAgentId: assignedAgentId || null,
         quoteAmount: quoteAmount ? Number(quoteAmount) : null,
       }),
     });
@@ -181,6 +197,20 @@ export function MaintenanceDetailClient({ ticketId }: { ticketId: string }) {
             </span>
             <StatusBadge kind="urgency" value={tk.urgency} />
             <StatusBadge kind="maintenance" value={tk.status} />
+            <span className="px-2 py-0.5 rounded bg-[#F1F3F5] text-xs font-semibold text-[#374151]">
+              {tk.isBlocking ? t("maint.blocking") : t("maint.nonBlocking")}
+            </span>
+            {tk.isRecurrentAlert && (
+              <span className="px-2 py-0.5 rounded bg-[#FFF7ED] text-[#9A3412] text-xs font-bold">
+                {t("maint.recurrent")}
+              </span>
+            )}
+            {tk.dueAt && (
+              <span className="px-2 py-0.5 rounded bg-[#F8FAFC] border border-[#E2E5EA] text-xs ltr-code">
+                SLA {tk.slaHours}h · Éch: {new Date(tk.dueAt).toLocaleString(locale, { dateStyle: "short", timeStyle: "short" })}
+                {tk.escalationLevel > 0 ? ` (Esc.${tk.escalationLevel})` : ""}
+              </span>
+            )}
           </span>
         }
       />
@@ -399,6 +429,31 @@ export function MaintenanceDetailClient({ ticketId }: { ticketId: string }) {
                     className={compactInputCls}
                   />
                 </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Agent de maintenance assigné
+                  </label>
+                  <select
+                    value={assignedAgentId}
+                    onChange={(e) => setAssignedAgentId(e.target.value)}
+                    className={compactInputCls}
+                  >
+                    <option value="">Non assigné</option>
+                    {(data.availableAgents || []).map((ag) => (
+                      <option key={ag.id} value={ag.id}>
+                        {ag.fullName}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <label className="inline-flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={isBlocking}
+                    onChange={(e) => setIsBlocking(e.target.checked)}
+                  />
+                  Intervention bloquante (alerte réservations R13 & webhook AP-04)
+                </label>
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
                     {t("maint.quoteAmount")}

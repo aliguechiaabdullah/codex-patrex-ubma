@@ -34,6 +34,8 @@ interface RoomDetail {
   type: string;
   normalCapacity: number;
   maxCapacity: number;
+  examCapacity: number;
+  ownerScope?: string;
   facilities: string[];
   wheelchairAccess: boolean;
   freeUseEligible: boolean;
@@ -48,7 +50,7 @@ interface RoomDetail {
   canAllocate: boolean;
   canBook: boolean;
   facultyDepartments: LocalizedUnit[];
-  faculty: { id: string; code: string; name: string; nameEn: string; nameAr: string };
+  faculty: { id: string; code: string; name: string; nameEn: string; nameAr: string } | null;
   building: { id: string; code: string; name: string; nameEn: string; nameAr: string };
   block: { name: string };
   floor: { label: string };
@@ -189,7 +191,7 @@ export function RoomDetailClient({ roomId, user }: { roomId: string; user?: Sess
               {room.code}
             </span>
             <span>
-              {pickName(room.faculty)} · {t(`roomType.${room.type}`)} · {pickName(room.building)} ·{" "}
+              {room.faculty ? pickName(room.faculty) : t("rooms.centralScope")} · {t(`roomType.${room.type}`)} · {pickName(room.building)} ·{" "}
               {room.floor.label}
             </span>
           </span>
@@ -288,7 +290,10 @@ export function RoomDetailClient({ roomId, user }: { roomId: string; user?: Sess
                 className={compactInputCls}
               >
                 <option value="AVAILABLE">{t("roomStatus.AVAILABLE")}</option>
-                {user?.role === "ATS_STAFF" && (
+                {(user?.role === "MAINTENANCE_MANAGER" ||
+                  user?.role === "MAINTENANCE_AGENT" ||
+                  user?.role === "FACULTY_ROOM_MANAGER" ||
+                  user?.role === "RECTORATE") && (
                   <option value="MAINTENANCE">{t("roomStatus.MAINTENANCE")}</option>
                 )}
                 <option value="INACTIVE">{t("roomStatus.INACTIVE")}</option>
@@ -330,7 +335,15 @@ export function RoomDetailClient({ roomId, user }: { roomId: string; user?: Sess
             <span className="text-[#4B5563]">{t("common.capacity")}</span>
             <span className="font-semibold text-[#111827] inline-flex items-center gap-1 ltr-code">
               <Users className="w-3.5 h-3.5 text-[#6B7280]" /> {room.normalCapacity} /{" "}
-              {room.maxCapacity}
+              {room.maxCapacity} (EMD: {room.examCapacity})
+            </span>
+            <span className="text-[#4B5563]">Périmètre</span>
+            <span className="font-semibold text-[#111827]">
+              {room.ownerScope === "RECTORATE"
+                ? t("rooms.centralScope")
+                : room.faculty
+                  ? pickName(room.faculty)
+                  : "—"}
             </span>
             <span className="text-[#4B5563]">{t("common.unit")}</span>
             <span className="font-semibold text-[#111827]">
@@ -358,6 +371,20 @@ export function RoomDetailClient({ roomId, user }: { roomId: string; user?: Sess
                 </span>
               ))}
             </div>
+          </div>
+          <div className="pt-3 border-t border-[#E2E5EA] flex flex-wrap gap-2">
+            <a
+              href={`/api/reports/export?doc=D-01&roomId=${room.id}&locale=${locale}`}
+              className="px-2.5 py-1.5 rounded-lg border border-[#CBD2DC] bg-white hover:bg-[#F9FAFB] text-xs font-semibold text-[#111827]"
+            >
+              D-01 Fiche PDF
+            </a>
+            <a
+              href={`/api/reports/export?doc=D-02&roomId=${room.id}&locale=${locale}`}
+              className="px-2.5 py-1.5 rounded-lg border border-[#CBD2DC] bg-white hover:bg-[#F9FAFB] text-xs font-semibold text-[#111827]"
+            >
+              D-02 Planning PDF
+            </a>
           </div>
         </SurfaceCard>
 

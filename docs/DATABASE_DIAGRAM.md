@@ -1,49 +1,33 @@
-# Patrex (R13) — Database Schema & Constraints
+# Modèle de Données — Patrex R13 v2.0
+
+Architecture PostgreSQL / Prisma (`prisma/schema.prisma`) couvrant les entités M1–M9 :
 
 ```mermaid
 erDiagram
-  University ||--o{ Faculty : contains
+  University ||--o{ Faculty : owns
   Faculty ||--o{ OrganizationalUnit : has
-  Faculty ||--o{ Building : owns
-  Faculty ||--o{ ConditionReport : tracks
+  Faculty ||--o{ Building : optional_owner
+  Building ||--o{ BuildingOpeningSchedule : opens
   Building ||--o{ Block : contains
   Block ||--o{ Floor : contains
   Floor ||--o{ Room : contains
-  OrganizationalUnit ||--o{ User : assigns
-  OrganizationalUnit ||--o{ Room : manages
-  User ||--o{ Reservation : requests
-  Room ||--o{ Reservation : hosts
-  Reservation ||--o{ ReservationHistory : logs
-  RecurrenceSeries ||--o{ Reservation : generates
-  Room ||--o{ MaintenanceTicket : has
-  User ||--o{ MaintenanceTicket : reports
-  MaintenanceTicket ||--o{ MaintenanceTimeline : tracks
-  MaintenanceTicket ||--o{ Reservation : flags_affected
-  MaintenanceContract ||--o{ ContractRoom : covers
-  Room ||--o{ ContractRoom : covered_by
-  MaintenanceContract ||--o{ ContractInspection : logs
-  Building ||--o{ PropertyPlan : attaches
-  ConditionReport ||--o{ ConditionFinding : contains
-  User ||--o{ Notification : receives
-  User ||--o{ AuditLog : performs
-  User ||--o{ ApiClient : acts_as
+  Room ||--o{ InventoryItem : holds
+  InventoryItem ||--o{ InventoryMovement : tracked_by
+  AcademicSemester ||--o{ SemesterRoomAllocation : governs
+  Room ||--o{ SemesterRoomAllocation : allocated_in
+  SemesterRoomAllocation ||--o{ SharedAllocationSlot : splits
+  OrganizationalUnit ||--o{ SharedAllocationSlot : assigned_slot
+  Faculty ||--o{ AcademicCalendarEntry : scoped_calendar
+  AcademicCalendarEntry ||--o{ CalendarDerogation : overridden_by
+  Room ||--o{ Reservation : booked_in
+  Room ||--o{ MaintenanceTicket : maintained_for
+  InventoryItem ||--o{ MaintenanceTicket : faulty_asset
+  SystemSettings ||--o{ WebhookDeliveryLog : logs_webhooks
 ```
 
-## PostgreSQL Concurrency & Overlap Constraints (`prisma/migrations/20261203180500_pg_constraints/migration.sql`)
+## Contraintes & Règles Structurantes
 
-1. **`btree_gist` Exclusion Constraint** on `reservations`:
-   ```sql
-   EXCLUDE USING gist (
-     "room_id" WITH =,
-     tstzrange("start_time", "end_time", '[)') WITH &&
-   ) WHERE ("status" = 'CONFIRMED')
-   ```
-   - Guarantees at the PostgreSQL engine level that no two `CONFIRMED` reservations can ever overlap for the same room.
-   - Uses half-open intervals `[start_time, end_time)`, so a booking ending at `11:00` never conflicts with one starting at `11:00`.
-
-2. **Per-Room Advisory Lock Serialization**:
-   - Both `createReservation`, `decideReservation`, `resolveArbitration`, and `scheduleMaintenanceTicket` acquire `SELECT pg_advisory_xact_lock(hashtext(room_id))` inside `prisma.$transaction`, serializing concurrent confirmation and maintenance scheduling requests for the same room.
-
-3. **Check Constraints**:
-   - `end_time > start_time` on `reservations`.
-   - `scheduled_end > scheduled_start` on `maintenance_tickets`.
+- **`rooms.owner_scope` + nullable `faculty_id`** : Sépare les locaux appartenant aux facultés (`FACULTY`) des salles centrales gérées par le Rectorat (`RECTORATE`, `faculty_id IS NULL`).
+- **`reservations_no_overlap_confirmed` (`EXCLUDE USING gist`)** + `pg_advisory_xact_lock(hashtext(roomId))` : Garantit l'absence de double réservation confirmée au niveau SGBD même en forte concurrence.
+- **`semester_room_allocations` (`DRAFT` / `PUBLISHED`) & `shared_allocation_slots`** : Représente l'affectation semestrielle réversible et le partage hebdomadaire d'amphithéâtres entre départements.
+- **Traçabilité `RG-16`** : Chaque changement d'affectation, transfert d'inventaire, dérogation N2, modification de règles N3 ou décision de réservation/maintenance écrit dans `audit_logs` + tables historiques dédiées.

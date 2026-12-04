@@ -119,7 +119,10 @@ export function RoomsDirectoryClient({ user }: { user: SessionUser }) {
     freeUseEligible: false,
   });
 
-  const canCreate = user.role === "FACULTY";
+  const canCreate =
+    user.role === "FACULTY" ||
+    user.role === "FACULTY_ROOM_MANAGER" ||
+    user.role === "RECTORATE";
 
   const loadRooms = useCallback(async () => {
     setLoading(true);
@@ -173,7 +176,10 @@ export function RoomsDirectoryClient({ user }: { user: SessionUser }) {
     const res = await fetch("/api/property");
     if (res.ok) {
       const data = await res.json();
-      const blds = data.universities?.[0]?.faculties?.[0]?.buildings || [];
+      const blds =
+        user.role === "RECTORATE"
+          ? data.centralBuildings || []
+          : data.universities?.[0]?.faculties?.[0]?.buildings || [];
       setHierarchyBuildings(blds);
       if (blds.length > 0) {
         const b0 = blds[0];

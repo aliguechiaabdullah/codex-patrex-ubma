@@ -19,7 +19,7 @@ export function IntegrationsClient() {
   const [demoKeys, setDemoKeys] = useState<{ R2: string; R6: string } | null>(null);
 
   const [selectedSystem, setSelectedSystem] = useState<"R2" | "R6">("R2");
-  const [roomCode, setRoomCode] = useState("AMPHI-A");
+  const [roomCode, setRoomCode] = useState("AMPHI-1");
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
   const [startHHMM, setStartHHMM] = useState("14:00");
   const [endHHMM, setEndHHMM] = useState("16:00");
@@ -79,7 +79,8 @@ export function IntegrationsClient() {
             <Code2 className="w-5 h-5" />
           </div>
         }
-        title={t("int.title")}
+        title={`${t("int.title")} (AP-01..AP-04 — Contrat Provisoire)`}
+        subtitle="Avertissement : le fichier OpenAPI partagé officiel des organisateurs n'a pas été fourni ; ces routes v1 sont explicitement provisoires."
         actions={
           <a
             href="/api/v1/openapi.json"

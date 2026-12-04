@@ -30,22 +30,36 @@ export function OccupancyTrendChart({
     points.length <= 1 ? padL + plotW / 2 : padL + (idx / (points.length - 1)) * plotW;
   const getY = (pct: number) => padT + plotH - (Math.min(100, Math.max(0, pct)) / 100) * plotH;
 
-  // Build SVG path segments breaking across null (closed/no-schedule) days
+  // Build SVG path segments for reserved (green solid) and actual used (crimson dashed)
   const pathSegments: string[] = [];
   let currentPath = "";
+  const actualSegments: string[] = [];
+  let currentActual = "";
   points.forEach((pt, idx) => {
     if (pt.occupancyRate === null) {
       if (currentPath) {
         pathSegments.push(currentPath);
         currentPath = "";
       }
-      return;
+    } else {
+      const x = getX(idx).toFixed(1);
+      const y = getY(pt.occupancyRate).toFixed(1);
+      currentPath += currentPath ? ` L ${x} ${y}` : `M ${x} ${y}`;
     }
-    const x = getX(idx).toFixed(1);
-    const y = getY(pt.occupancyRate).toFixed(1);
-    currentPath += currentPath ? ` L ${x} ${y}` : `M ${x} ${y}`;
+
+    if (pt.actualOccupancyRate === null) {
+      if (currentActual) {
+        actualSegments.push(currentActual);
+        currentActual = "";
+      }
+    } else {
+      const x = getX(idx).toFixed(1);
+      const y = getY(pt.actualOccupancyRate).toFixed(1);
+      currentActual += currentActual ? ` L ${x} ${y}` : `M ${x} ${y}`;
+    }
   });
   if (currentPath) pathSegments.push(currentPath);
+  if (currentActual) actualSegments.push(currentActual);
 
   const activePoint = activeIdx !== null ? points[activeIdx] : null;
 
@@ -142,6 +156,18 @@ export function OccupancyTrendChart({
                 fill="none"
                 stroke="#047857"
                 strokeWidth="2.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            ))}
+            {actualSegments.map((d, i) => (
+              <path
+                key={`act-${i}`}
+                d={d}
+                fill="none"
+                stroke="#B91C1C"
+                strokeWidth="2"
+                strokeDasharray="5 4"
                 strokeLinecap="round"
                 strokeLinejoin="round"
               />

@@ -2,20 +2,32 @@ import crypto from "node:crypto";
 import {
   Prisma,
   ReservationStatus,
+  RoomType,
+  UsageDeclarationSource,
+  UsageDeclarationStatus,
   UsageType,
   UserRole,
 } from "@prisma/client";
 import { prisma } from "../prisma";
 import {
-  canApproveReservation,
+  canActAsResolvedRoomManager,
   canArbitrateReservation,
   canCancelReservation,
   canRequestUsageType,
   type SessionUser,
 } from "../permissions";
+import { getCampusNow } from "../clock";
 import { createNotification } from "../notifications";
 import { emitPatrexEvent } from "../events";
 import { rankRoomsByCapacityFit } from "./rooms";
+import {
+  addDaysToDateStr,
+  checkAcademicCalendarAndRamadan,
+  checkBuildingOpeningWindow,
+  getAlgiersDateParts,
+  parseAlgiersDateTime,
+} from "./calendar";
+import { resolveEffectiveRoomManager } from "./allocations";
 
 export const CAMPUS_TIMEZONE = "Africa/Algiers";
 
@@ -29,6 +41,8 @@ export interface AlternativeSlot {
   buildingName: string;
   normalCapacity: number;
   maxCapacity: number;
+  examCapacity: number;
+  wheelchairAccess: boolean;
   startTime: string;
   endTime: string;
 }
@@ -39,8 +53,10 @@ export interface CreateReservationInput {
   endTime: Date;
   purpose: string;
   usageType: UsageType;
+  isEmd?: boolean;
   headcount: number;
   requiredEquipment: string[];
+  wheelchairAccessRequired?: boolean;
   sourceSystem?: "WEB" | "R2" | "R6";
   idempotencyKey?: string;
 }
@@ -49,6 +65,7 @@ export interface ServiceResult<T> {
   ok: boolean;
   status: number;
   data?: T;
+  ruleId?: string;
   code?: string;
   messageKey?: string;
   message?: string;
@@ -87,29 +104,57 @@ export function getDateKeyInZone(date: Date, tz = CAMPUS_TIMEZONE): string {
   return `${y}-${m}-${d}`;
 }
 
+/**
+ * RG-06 Room Type Compatibility Matrix:
+ * - SPORTS_SPACE: EVENT, FREE_USE, EXTERNAL_RENTAL only (no REGULAR_CLASS, EXAM, DEFENSE, MEETING)
+ * - MEETING_ROOM: MEETING, DEFENSE, EVENT, EXTERNAL_RENTAL only (no REGULAR_CLASS or EXAM)
+ * - VIDEOCONFERENCE: MEETING, DEFENSE, EVENT, REGULAR_CLASS, EXTERNAL_RENTAL (no EXAM)
+ * - AMPHITHEATER, TD_TP, TEACHING_LAB: full academic & institutional usage
+ */
+export function isRoomTypeCompatible(
+  roomType: RoomType,
+  usageType: UsageType
+): { ok: boolean; reason?: string } {
+  const disallowed: Record<RoomType, UsageType[]> = {
+    SPORTS_SPACE: ["REGULAR_CLASS", "EXAM", "DEFENSE", "MEETING"],
+    MEETING_ROOM: ["REGULAR_CLASS", "EXAM", "FREE_USE"],
+    VIDEOCONFERENCE: ["EXAM", "FREE_USE"],
+    AMPHITHEATER: [],
+    TD_TP: [],
+    TEACHING_LAB: [],
+  };
+
+  if (disallowed[roomType]?.includes(usageType)) {
+    return {
+      ok: false,
+      reason: `RG-06: Room type ${roomType} is incompatible with usage type ${usageType}.`,
+    };
+  }
+  return { ok: true };
+}
+
 export async function getSystemSettings() {
   const existing = await prisma.systemSettings.findUnique({ where: { id: 1 } });
-  if (existing) {
-    // Ensure EXTERNAL_RENTAL sits below FREE_USE if priorityOrder omits it
-    if (!existing.priorityOrder.includes("EXTERNAL_RENTAL")) {
-      return prisma.systemSettings.update({
-        where: { id: 1 },
-        data: {
-          priorityOrder: [...existing.priorityOrder, "EXTERNAL_RENTAL"],
-        },
-      });
-    }
-    return existing;
-  }
+  if (existing) return existing;
+
   return prisma.systemSettings.create({
     data: {
       id: 1,
-      priorityOrder: ["REGULAR_CLASS", "EXAM", "EVENT", "MEETING", "FREE_USE", "EXTERNAL_RENTAL"],
+      priorityOrder: ["REGULAR_CLASS", "EXAM", "DEFENSE", "EVENT", "MEETING", "EXTERNAL_RENTAL"],
+      examPriorityOrder: ["EXAM", "REGULAR_CLASS", "DEFENSE", "EVENT", "MEETING", "EXTERNAL_RENTAL"],
       autoApproveUsageTypes: [],
       openingHour: "07:30",
-      closingHour: "21:00",
+      closingHour: "18:30",
+      closedDays: [5, 6],
       enforceOpeningHours: true,
+      minLeadHours: 24,
+      maxLeadDays: 90,
+      reminderHours: 48,
+      slaUrgentHours: 24,
+      slaImportantHours: 72,
+      slaNormalHours: 168,
       underusedThresholdPercent: 30,
+      demoClockOffsetHours: 0,
     },
   });
 }
@@ -120,6 +165,90 @@ export function generateReferenceCode(prefix = "RES"): string {
   return `${prefix}-${year}-${rand}`;
 }
 
+async function notifyResolvedManagerForRequest(params: {
+  manager: Awaited<ReturnType<typeof resolveEffectiveRoomManager>>;
+  roomCode: string;
+  referenceCode: string;
+  reservationId: string;
+  type: "RESERVATION_REQUESTED" | "ARBITRATION_REQUIRED";
+  existingRef?: string;
+  arbitrationScope?: string;
+}) {
+  let targetUserIds: string[] = [];
+
+  if (params.arbitrationScope === "N2_CROSS_DEPT" && params.manager.facultyId) {
+    const n2Users = await prisma.user.findMany({
+      where: {
+        role: "FACULTY",
+        unit: { facultyId: params.manager.facultyId },
+        isActive: true,
+      },
+      select: { id: true },
+    });
+    targetUserIds = n2Users.map((u) => u.id);
+  } else if (params.manager.kind === "RECTORATE") {
+    const rectUsers = await prisma.user.findMany({
+      where: { role: "RECTORATE", isActive: true },
+      select: { id: true },
+    });
+    targetUserIds = rectUsers.map((u) => u.id);
+  } else if (params.manager.kind === "DEPT_HEAD" && params.manager.unitId) {
+    const heads = await prisma.user.findMany({
+      where: { role: "DEPT_HEAD", unitId: params.manager.unitId, isActive: true },
+      select: { id: true },
+    });
+    targetUserIds = heads.map((u) => u.id);
+  } else if (params.manager.facultyId) {
+    const roomMgrs = await prisma.user.findMany({
+      where: {
+        role: "FACULTY_ROOM_MANAGER",
+        unit: { facultyId: params.manager.facultyId },
+        isActive: true,
+      },
+      select: { id: true },
+    });
+    targetUserIds = roomMgrs.map((u) => u.id);
+  }
+
+  await Promise.all(
+    targetUserIds.map((uid) =>
+      createNotification({
+        userId: uid,
+        type: params.type,
+        titleFr:
+          params.type === "ARBITRATION_REQUIRED"
+            ? `Arbitrage requis — ${params.roomCode}`
+            : `Nouvelle demande — ${params.roomCode} (${params.referenceCode})`,
+        titleEn:
+          params.type === "ARBITRATION_REQUIRED"
+            ? `Arbitration required — ${params.roomCode}`
+            : `New booking request — ${params.roomCode} (${params.referenceCode})`,
+        titleAr:
+          params.type === "ARBITRATION_REQUIRED"
+            ? `مطلوب تحكيم — ${params.roomCode}`
+            : `طلب حجز جديد — ${params.roomCode} (${params.referenceCode})`,
+        bodyFr:
+          params.type === "ARBITRATION_REQUIRED"
+            ? `La demande ${params.referenceCode} entre en conflit prioritaire avec ${params.existingRef}.`
+            : `Une demande de réservation pour ${params.roomCode} attend votre décision.`,
+        bodyEn:
+          params.type === "ARBITRATION_REQUIRED"
+            ? `Request ${params.referenceCode} triggers priority arbitration against ${params.existingRef}.`
+            : `A booking request for ${params.roomCode} is awaiting your decision.`,
+        bodyAr:
+          params.type === "ARBITRATION_REQUIRED"
+            ? `الطلب ${params.referenceCode} يطلق مسار التحكيم مقابل الحجز ${params.existingRef}.`
+            : `طلب حجز للقاعة ${params.roomCode} بانتظار قراركم.`,
+        linkUrl: params.type === "ARBITRATION_REQUIRED" ? `/arbitration` : `/approvals`,
+      })
+    )
+  );
+}
+
+/**
+ * Finds up to 3 compatible alternative rooms/slots (respecting capacity, examCapacity,
+ * PMR accessibility, room type compatibility, opening hours, holidays, and blocking maintenance).
+ */
 export async function findCompatibleAlternatives(params: {
   tx?: Prisma.TransactionClient;
   excludedRoomId: string;
@@ -127,36 +256,52 @@ export async function findCompatibleAlternatives(params: {
   endTime: Date;
   headcount: number;
   requiredEquipment: string[];
+  usageType?: UsageType;
+  isEmd?: boolean;
   wheelchairAccess?: boolean;
   requesterRole: UserRole;
   limit?: number;
 }): Promise<AlternativeSlot[]> {
   const db = params.tx ?? prisma;
-  const limit = params.limit ?? 5;
+  const limit = Math.min(params.limit ?? 3, 5);
   const alternatives: AlternativeSlot[] = [];
+  const isExam = params.isEmd || params.usageType === "EXAM";
 
-  // 1) Other rooms at the same time (must be allocated to a department to be requestable)
   const candidateRooms = await db.room.findMany({
     where: {
       id: { not: params.excludedRoomId },
       status: "AVAILABLE",
-      responsibleUnitId: { not: null },
-      maxCapacity: { gte: params.headcount },
+      ...(isExam
+        ? { examCapacity: { gte: params.headcount } }
+        : { maxCapacity: { gte: params.headcount } }),
       ...(params.wheelchairAccess ? { wheelchairAccess: true } : {}),
-      ...(params.requesterRole === "STUDENT" ? { freeUseEligible: true } : {}),
     },
     include: {
       building: { select: { name: true } },
     },
   });
 
-  const equipFiltered = candidateRooms.filter((r) =>
-    params.requiredEquipment.every((eq) => r.facilities.includes(eq))
-  );
-  const matchingRooms = rankRoomsByCapacityFit(equipFiltered, params.headcount);
+  const compatFiltered = candidateRooms.filter((r) => {
+    if (params.usageType && !isRoomTypeCompatible(r.type, params.usageType).ok) {
+      return false;
+    }
+    return params.requiredEquipment.every((eq) => r.facilities.includes(eq));
+  });
+
+  const matchingRooms = rankRoomsByCapacityFit(compatFiltered, params.headcount);
 
   for (const room of matchingRooms) {
-    if (alternatives.length >= 3) break;
+    if (alternatives.length >= limit) break;
+
+    const openingOk = await checkBuildingOpeningWindow({
+      buildingId: room.buildingId,
+      roomId: room.id,
+      facultyId: room.facultyId,
+      start: params.startTime,
+      end: params.endTime,
+    });
+    if (!openingOk.ok) continue;
+
     const [busyBooking, busyMaint] = await Promise.all([
       db.reservation.findFirst({
         where: {
@@ -170,7 +315,8 @@ export async function findCompatibleAlternatives(params: {
       db.maintenanceTicket.findFirst({
         where: {
           roomId: room.id,
-          status: { in: ["SCHEDULED", "IN_PROGRESS"] },
+          isBlocking: true,
+          status: { in: ["SCHEDULED", "IN_PROGRESS", "ACCEPTED"] },
           scheduledStart: { lt: params.endTime },
           scheduledEnd: { gt: params.startTime },
         },
@@ -189,99 +335,121 @@ export async function findCompatibleAlternatives(params: {
         buildingName: room.building.name,
         normalCapacity: room.normalCapacity,
         maxCapacity: room.maxCapacity,
+        examCapacity: room.examCapacity,
+        wheelchairAccess: room.wheelchairAccess,
         startTime: params.startTime.toISOString(),
         endTime: params.endTime.toISOString(),
       });
     }
   }
 
-  // 2) Other time slots in the same room (if still < limit or to give variety)
-  const targetRoom = await db.room.findUnique({
-    where: { id: params.excludedRoomId },
-    include: { building: { select: { name: true } } },
-  });
+  if (alternatives.length < limit) {
+    const targetRoom = await db.room.findUnique({
+      where: { id: params.excludedRoomId },
+      include: { building: { select: { name: true } } },
+    });
 
-  if (targetRoom && targetRoom.status !== "INACTIVE") {
-    const durationMs = params.endTime.getTime() - params.startTime.getTime();
-    const dateStr = getDateKeyInZone(params.startTime);
-    const candidateStarts = [
-      "08:00",
-      "09:30",
-      "11:00",
-      "12:30",
-      "14:00",
-      "15:30",
-      "17:00",
-    ];
+    if (
+      targetRoom &&
+      targetRoom.status === "AVAILABLE" &&
+      (!params.wheelchairAccess || targetRoom.wheelchairAccess)
+    ) {
+      const durationMs = params.endTime.getTime() - params.startTime.getTime();
+      const baseDateStr = getAlgiersDateParts(params.startTime).dateStr;
+      const candidateStarts = ["08:00", "09:30", "11:00", "12:30", "14:00", "15:30", "17:00"];
 
-    for (const dayOffset of [0, 1]) {
-      if (alternatives.length >= limit) break;
-      const baseDate = new Date(`${dateStr}T00:00:00+01:00`);
-      baseDate.setUTCDate(baseDate.getUTCDate() + dayOffset);
-      const dayKey = getDateKeyInZone(baseDate);
-
-      for (const hhmm of candidateStarts) {
+      for (const dayOffset of [0, 1]) {
         if (alternatives.length >= limit) break;
-        const candStart = new Date(`${dayKey}T${hhmm}:00+01:00`);
-        const candEnd = new Date(candStart.getTime() + durationMs);
-        if (candStart.getTime() === params.startTime.getTime()) continue;
-        if (getTimeInZoneHHMM(candEnd) > "21:00" || getDateKeyInZone(candEnd) !== dayKey) {
-          continue;
-        }
+        const dayKey = addDaysToDateStr(baseDateStr, dayOffset);
 
-        const [busyBooking, busyMaint] = await Promise.all([
-          db.reservation.findFirst({
-            where: {
-              roomId: targetRoom.id,
-              status: "CONFIRMED",
-              startTime: { lt: candEnd },
-              endTime: { gt: candStart },
-            },
-            select: { id: true },
-          }),
-          db.maintenanceTicket.findFirst({
-            where: {
-              roomId: targetRoom.id,
-              status: { in: ["SCHEDULED", "IN_PROGRESS"] },
-              scheduledStart: { lt: candEnd },
-              scheduledEnd: { gt: candStart },
-            },
-            select: { id: true },
-          }),
-        ]);
+        for (const hhmm of candidateStarts) {
+          if (alternatives.length >= limit) break;
+          const candStart = parseAlgiersDateTime(dayKey, hhmm);
+          const candEnd = new Date(candStart.getTime() + durationMs);
+          if (candStart.getTime() === params.startTime.getTime()) continue;
 
-        if (!busyBooking && !busyMaint) {
-          alternatives.push({
-            kind: "OTHER_TIME",
+          const openingOk = await checkBuildingOpeningWindow({
+            buildingId: targetRoom.buildingId,
             roomId: targetRoom.id,
-            roomCode: targetRoom.code,
-            roomName: targetRoom.name,
-            roomNameEn: targetRoom.nameEn,
-            roomNameAr: targetRoom.nameAr,
-            buildingName: targetRoom.building.name,
-            normalCapacity: targetRoom.normalCapacity,
-            maxCapacity: targetRoom.maxCapacity,
-            startTime: candStart.toISOString(),
-            endTime: candEnd.toISOString(),
+            facultyId: targetRoom.facultyId,
+            start: candStart,
+            end: candEnd,
           });
+          if (!openingOk.ok) continue;
+
+          const calOk = await checkAcademicCalendarAndRamadan({
+            facultyId: targetRoom.facultyId,
+            buildingId: targetRoom.buildingId,
+            roomId: targetRoom.id,
+            unitId: targetRoom.responsibleUnitId,
+            start: candStart,
+            end: candEnd,
+          });
+          if (!calOk.ok) continue;
+
+          const [busyBooking, busyMaint] = await Promise.all([
+            db.reservation.findFirst({
+              where: {
+                roomId: targetRoom.id,
+                status: "CONFIRMED",
+                startTime: { lt: candEnd },
+                endTime: { gt: candStart },
+              },
+              select: { id: true },
+            }),
+            db.maintenanceTicket.findFirst({
+              where: {
+                roomId: targetRoom.id,
+                isBlocking: true,
+                status: { in: ["SCHEDULED", "IN_PROGRESS", "ACCEPTED"] },
+                scheduledStart: { lt: candEnd },
+                scheduledEnd: { gt: candStart },
+              },
+              select: { id: true },
+            }),
+          ]);
+
+          if (!busyBooking && !busyMaint) {
+            alternatives.push({
+              kind: "OTHER_TIME",
+              roomId: targetRoom.id,
+              roomCode: targetRoom.code,
+              roomName: targetRoom.name,
+              roomNameEn: targetRoom.nameEn,
+              roomNameAr: targetRoom.nameAr,
+              buildingName: targetRoom.building.name,
+              normalCapacity: targetRoom.normalCapacity,
+              maxCapacity: targetRoom.maxCapacity,
+              examCapacity: targetRoom.examCapacity,
+              wheelchairAccess: targetRoom.wheelchairAccess,
+              startTime: candStart.toISOString(),
+              endTime: candEnd.toISOString(),
+            });
+          }
         }
       }
     }
   }
 
-  return alternatives;
+  return alternatives.slice(0, limit);
 }
 
+/**
+ * Unified Booking Engine implementing RG-02 through RG-10.
+ */
 export async function createReservation(
   user: SessionUser,
   input: CreateReservationInput,
-  options?: { isApiClient?: boolean }
+  options?: { isApiClient?: boolean; autoConfirmR2?: boolean }
 ): Promise<ServiceResult<{ reservation: unknown; arbitrationTriggered: boolean }>> {
-  // Idempotency check (used by R2/R6 API and retries)
+  // Idempotency replay cache (AP-03)
   if (input.idempotencyKey) {
     const existingIdem = await prisma.reservation.findUnique({
       where: { idempotencyKey: input.idempotencyKey },
-      include: { room: true, requester: { select: { id: true, fullName: true, email: true } } },
+      include: {
+        room: true,
+        requester: { select: { id: true, fullName: true, email: true } },
+      },
     });
     if (existingIdem) {
       return {
@@ -302,33 +470,47 @@ export async function createReservation(
     Number.isNaN(input.endTime.getTime()) ||
     input.endTime <= input.startTime
   ) {
-    return { ok: false, status: 400, code: "INVALID_TIME_RANGE", messageKey: "errors.invalidTimeRange" };
+    return {
+      ok: false,
+      status: 400,
+      ruleId: "RG-05",
+      code: "INVALID_TIME_RANGE",
+      messageKey: "errors.invalidTimeRange",
+      message: "Invalid time range: endTime must be after startTime.",
+    };
   }
 
-  const settings = await getSystemSettings();
+  const [settings, campusNow] = await Promise.all([getSystemSettings(), getCampusNow()]);
 
-  if (settings.enforceOpeningHours) {
-    const startDay = getDateKeyInZone(input.startTime);
-    const endDay = getDateKeyInZone(input.endTime);
-    const startHHMM = getTimeInZoneHHMM(input.startTime);
-    const endHHMM = getTimeInZoneHHMM(input.endTime);
-    if (
-      startDay !== endDay ||
-      startHHMM < settings.openingHour ||
-      endHHMM > settings.closingHour
-    ) {
+  // RG-10: Manual/non-API bookings must honor 24h..90d lead time (only trusted R2/R6 API clients exempt)
+  if (!options?.isApiClient) {
+    const minLeadMs = (settings.minLeadHours ?? 24) * 3600 * 1000;
+    const maxLeadMs = (settings.maxLeadDays ?? 90) * 86400 * 1000;
+    const leadMs = input.startTime.getTime() - campusNow.getTime();
+    if (leadMs < minLeadMs) {
       return {
         ok: false,
         status: 400,
-        code: "OUTSIDE_OPENING_HOURS",
-        messageKey: "errors.outsideOpeningHours",
+        ruleId: "RG-10",
+        code: "LEAD_TIME_TOO_SHORT",
+        messageKey: "errors.leadTimeTooShort",
+        message: `RG-10: Reservations must be submitted at least ${settings.minLeadHours}h in advance.`,
+      };
+    }
+    if (leadMs > maxLeadMs) {
+      return {
+        ok: false,
+        status: 400,
+        ruleId: "RG-10",
+        code: "LEAD_TIME_TOO_FAR",
+        messageKey: "errors.leadTimeTooFar",
+        message: `RG-10: Reservations cannot exceed ${settings.maxLeadDays} days ahead.`,
       };
     }
   }
 
   try {
     const txResult = await prisma.$transaction(async (tx) => {
-      // Serialize booking requests/confirmations/maintenance for this room
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${input.roomId}))`;
 
       const room = await tx.room.findUnique({
@@ -339,30 +521,137 @@ export async function createReservation(
         return { ok: false, status: 404, code: "ROOM_NOT_FOUND", messageKey: "errors.roomNotFound" };
       }
       if (room.status === "INACTIVE") {
-        return { ok: false, status: 400, code: "ROOM_INACTIVE", messageKey: "errors.roomInactive" };
+        return {
+          ok: false,
+          status: 400,
+          ruleId: "RG-06",
+          code: "ROOM_INACTIVE",
+          messageKey: "errors.roomInactive",
+        };
       }
 
+      // RG-09: Role eligibility (STUDENT A1 always blocked; maintenance roles blocked)
       const rolePerm = canRequestUsageType(user, input.usageType, room, {
         isApiClient: options?.isApiClient,
       });
       if (!rolePerm.allowed) {
         return {
           ok: false,
-          status: rolePerm.code === "ROOM_UNALLOCATED" ? 409 : 403,
+          status: 403,
+          ruleId: "RG-09",
           code: rolePerm.code || "FORBIDDEN_USAGE_TYPE",
           messageKey: rolePerm.reasonKey || "errors.forbidden",
+          message: `RG-09: Role ${user.role} is not allowed to place this booking.`,
         };
       }
 
-      if (input.headcount < 1 || input.headcount > room.maxCapacity) {
+      // RG-05: Building & room opening schedule (Sun-Thu 07:30-18:30 default, Fri/Sat closed)
+      const openingCheck = await checkBuildingOpeningWindow({
+        buildingId: room.buildingId,
+        roomId: room.id,
+        facultyId: room.facultyId,
+        start: input.startTime,
+        end: input.endTime,
+      });
+      if (!openingCheck.ok) {
         return {
           ok: false,
           status: 400,
-          code: "CAPACITY_EXCEEDED",
-          messageKey: "errors.capacityExceeded",
+          ruleId: "RG-05",
+          code: openingCheck.code || "OUTSIDE_OPENING_HOURS",
+          messageKey: "errors.outsideOpeningHours",
+          message: openingCheck.reason,
         };
       }
 
+      // RG-02 + RG-03: Published semester assignment & shared amphi slot boundary validation
+      const resolvedManager = await resolveEffectiveRoomManager({
+        roomId: room.id,
+        facultyId: room.facultyId,
+        ownerScope: room.ownerScope,
+        responsibleUnitId: room.responsibleUnitId,
+        start: input.startTime,
+        end: input.endTime,
+        isApiClient: options?.isApiClient,
+        systemCode:
+          input.sourceSystem === "R6" ? "R6" : input.sourceSystem === "R2" ? "R2" : undefined,
+      });
+      if (!resolvedManager.ok) {
+        return {
+          ok: false,
+          status: 409,
+          ruleId: resolvedManager.ruleId || "RG-02",
+          code: resolvedManager.code || "ALLOCATION_RULE_VIOLATION",
+          message: resolvedManager.reason,
+        };
+      }
+
+      // RG-04: Holidays, vacations, N2 derogations, exam period flag & Ramadan EDT
+      const calendarCheck = await checkAcademicCalendarAndRamadan({
+        facultyId: room.facultyId,
+        buildingId: room.buildingId,
+        roomId: room.id,
+        unitId: resolvedManager.unitId,
+        start: input.startTime,
+        end: input.endTime,
+      });
+      if (!calendarCheck.ok) {
+        return {
+          ok: false,
+          status: 400,
+          ruleId: "RG-04",
+          code: calendarCheck.code || "ACADEMIC_CALENDAR_BLOCKED",
+          message: calendarCheck.reason,
+        };
+      }
+
+      // RG-06: Room type compatibility
+      const typeCompat = isRoomTypeCompatible(room.type, input.usageType);
+      if (!typeCompat.ok) {
+        return {
+          ok: false,
+          status: 400,
+          ruleId: "RG-06",
+          code: "INCOMPATIBLE_ROOM_TYPE",
+          message: typeCompat.reason,
+        };
+      }
+
+      // RG-06 / RG-07: Headcount & Exam / EMD capacity check
+      const isExamBooking = Boolean(input.isEmd || input.usageType === "EXAM");
+      if (isExamBooking) {
+        if (input.headcount < 1 || input.headcount > room.examCapacity) {
+          return {
+            ok: false,
+            status: 400,
+            ruleId: "RG-07",
+            code: "EXAM_CAPACITY_EXCEEDED",
+            messageKey: "errors.examCapacityExceeded",
+            message: `RG-07: Exam/EMD headcount (${input.headcount}) exceeds exam capacity (${room.examCapacity}) for ${room.code}.`,
+          };
+        }
+      } else if (input.headcount < 1 || input.headcount > room.maxCapacity) {
+        return {
+          ok: false,
+          status: 400,
+          ruleId: "RG-06",
+          code: "CAPACITY_EXCEEDED",
+          messageKey: "errors.capacityExceeded",
+          message: `RG-06: Headcount (${input.headcount}) exceeds max capacity (${room.maxCapacity}).`,
+        };
+      }
+
+      if (input.wheelchairAccessRequired && !room.wheelchairAccess) {
+        return {
+          ok: false,
+          status: 400,
+          ruleId: "RG-06",
+          code: "PMR_ACCESS_REQUIRED",
+          message: `RG-06: Room ${room.code} does not have wheelchair accessibility.`,
+        };
+      }
+
+      // RG-06: Required equipment check
       const missingEquip = input.requiredEquipment.filter(
         (eq) => !room.facilities.includes(eq)
       );
@@ -370,17 +659,19 @@ export async function createReservation(
         return {
           ok: false,
           status: 400,
+          ruleId: "RG-06",
           code: "MISSING_EQUIPMENT",
           messageKey: "errors.missingEquipment",
-          message: `Missing: ${missingEquip.join(", ")}`,
+          message: `RG-06: Missing equipment: ${missingEquip.join(", ")}`,
         };
       }
 
-      // Check maintenance window overlap [startTime, endTime)
+      // RG-06 + RG-14: Blocking maintenance check
       const maintenanceOverlap = await tx.maintenanceTicket.findFirst({
         where: {
           roomId: room.id,
-          status: { in: ["SCHEDULED", "IN_PROGRESS"] },
+          isBlocking: true,
+          status: { in: ["SCHEDULED", "IN_PROGRESS", "ACCEPTED"] },
           scheduledStart: { lt: input.endTime },
           scheduledEnd: { gt: input.startTime },
         },
@@ -393,18 +684,24 @@ export async function createReservation(
           endTime: input.endTime,
           headcount: input.headcount,
           requiredEquipment: input.requiredEquipment,
+          usageType: input.usageType,
+          isEmd: isExamBooking,
+          wheelchairAccess: input.wheelchairAccessRequired,
           requesterRole: user.role,
+          limit: 3,
         });
         return {
           ok: false,
           status: 409,
+          ruleId: "RG-06",
           code: "MAINTENANCE_OVERLAP",
           messageKey: "errors.maintenanceOverlap",
+          message: `RG-06/RG-14: Blocking maintenance ${maintenanceOverlap.ticketNumber} covers this slot.`,
           alternatives,
         };
       }
 
-      // Check overlapping CONFIRMED reservations [startTime, endTime)
+      // RG-06 + RG-08: Overlapping confirmed reservation check & dynamic priority arbitration
       const overlappingConfirmed = await tx.reservation.findFirst({
         where: {
           roomId: room.id,
@@ -418,7 +715,9 @@ export async function createReservation(
       });
 
       if (overlappingConfirmed) {
-        const order = settings.priorityOrder;
+        const order = calendarCheck.isExamPeriod
+          ? settings.examPriorityOrder
+          : settings.priorityOrder;
         const incomingIdx = order.indexOf(input.usageType);
         const existingIdx = order.indexOf(overlappingConfirmed.usageType);
         const incomingHasHigherPriority =
@@ -432,13 +731,19 @@ export async function createReservation(
             endTime: input.endTime,
             headcount: input.headcount,
             requiredEquipment: input.requiredEquipment,
+            usageType: input.usageType,
+            isEmd: isExamBooking,
+            wheelchairAccess: input.wheelchairAccessRequired,
             requesterRole: user.role,
+            limit: 3,
           });
           return {
             ok: false,
             status: 409,
+            ruleId: "RG-06",
             code: "OVERLAP_CONFLICT",
             messageKey: "errors.overlapConflict",
+            message: `RG-06/RG-08: Slot overlaps confirmed reservation ${overlappingConfirmed.referenceCode}.`,
             alternatives,
             conflictingReservation: {
               id: overlappingConfirmed.id,
@@ -450,9 +755,20 @@ export async function createReservation(
           };
         }
 
-        // Higher-priority booking triggers arbitration for the room's assigned department head
-        // (NEVER silently cancels existing confirmed bookings or escalates to Faculty/Rectorate!)
-        const arbitrationScope = "DEPARTMENT";
+        // Cross-department conflict -> N2_CROSS_DEPT (Faculty N2 arbitration)
+        const isCrossDept =
+          room.ownerScope === "FACULTY" &&
+          Boolean(overlappingConfirmed.requester.unitId) &&
+          Boolean(user.unitId) &&
+          overlappingConfirmed.requester.unitId !== user.unitId;
+
+        const arbitrationScope = isCrossDept
+          ? "N2_CROSS_DEPT"
+          : resolvedManager.kind === "RECTORATE"
+            ? "RECTORATE"
+            : resolvedManager.kind === "DEPT_HEAD"
+              ? "DEPARTMENT"
+              : "FACULTY_ROOM_MANAGER";
 
         const created = await tx.reservation.create({
           data: {
@@ -465,6 +781,7 @@ export async function createReservation(
             endTime: input.endTime,
             purpose: input.purpose,
             usageType: input.usageType,
+            isEmd: isExamBooking,
             headcount: input.headcount,
             requiredEquipment: input.requiredEquipment,
             status: "REQUESTED",
@@ -487,11 +804,12 @@ export async function createReservation(
             actorId: user.id,
             action: "ARBITRATION_REQUESTED",
             toStatus: "REQUESTED",
-            note: `Higher priority (${input.usageType}) conflicts with ${overlappingConfirmed.referenceCode} (${overlappingConfirmed.usageType}). Flagged for assigned department head (${room.responsibleUnit?.code ?? room.responsibleUnitId}).`,
+            note: `RG-08: Higher priority (${input.usageType}${calendarCheck.isExamPeriod ? " / Exam Period" : ""}) conflicts with ${overlappingConfirmed.referenceCode} (${overlappingConfirmed.usageType}). Scope: ${arbitrationScope}.`,
             metadata: {
               targetReservationId: overlappingConfirmed.id,
               arbitrationScope,
-              responsibleUnitId: room.responsibleUnitId,
+              resolvedManagerKind: resolvedManager.kind,
+              resolvedUnitId: resolvedManager.unitId,
             },
           },
         });
@@ -506,7 +824,7 @@ export async function createReservation(
               roomCode: room.code,
               targetReservationId: overlappingConfirmed.id,
               arbitrationScope,
-              responsibleUnitId: room.responsibleUnitId,
+              isExamPeriod: calendarCheck.isExamPeriod,
             },
           },
         });
@@ -518,7 +836,7 @@ export async function createReservation(
             reservation: created,
             arbitrationTriggered: true,
             notifyExistingOwnerId: overlappingConfirmed.requesterId,
-            responsibleUnitId: room.responsibleUnitId,
+            resolvedManager,
             roomCode: room.code,
             existingRef: overlappingConfirmed.referenceCode,
             arbitrationScope,
@@ -526,8 +844,12 @@ export async function createReservation(
         };
       }
 
-      // New policy: ALL request creations start strictly as REQUESTED (never CONFIRMED / no auto-approval bypass)
-      const initialStatus: ReservationStatus = "REQUESTED";
+      // W4 / AP-03: R2 trusted EDT bookings on published assigned rooms/slots auto-confirm; all manual requests start REQUESTED
+      const autoConfirm =
+        Boolean(options?.isApiClient && input.sourceSystem === "R2" && resolvedManager.isPublishedAssigned) &&
+        options?.autoConfirmR2 !== false;
+
+      const initialStatus: ReservationStatus = autoConfirm ? "CONFIRMED" : "REQUESTED";
 
       const created = await tx.reservation.create({
         data: {
@@ -540,12 +862,13 @@ export async function createReservation(
           endTime: input.endTime,
           purpose: input.purpose,
           usageType: input.usageType,
+          isEmd: isExamBooking,
           headcount: input.headcount,
           requiredEquipment: input.requiredEquipment,
           status: initialStatus,
-          qrToken: null,
-          decidedAt: null,
-          decisionReason: null,
+          qrToken: autoConfirm ? crypto.randomUUID() : null,
+          decidedAt: autoConfirm ? campusNow : null,
+          decisionReason: autoConfirm ? "R2 verified EDT published-slot auto-confirmation" : null,
           sourceSystem: input.sourceSystem || "WEB",
           idempotencyKey: input.idempotencyKey || null,
         },
@@ -559,26 +882,43 @@ export async function createReservation(
         data: {
           reservationId: created.id,
           actorId: user.id,
-          action: "REQUESTED",
+          action: autoConfirm ? "R2_AUTO_CONFIRMED" : "REQUESTED",
           toStatus: initialStatus,
-          note: `Submitted (${input.sourceSystem || "WEB"}) for department head review (${room.responsibleUnit?.code ?? room.responsibleUnitId})`,
+          note: autoConfirm
+            ? `R2 EDT booking auto-confirmed under published assignment (${resolvedManager.unitId})`
+            : `Submitted (${input.sourceSystem || "WEB"}) routed to ${resolvedManager.kind}`,
         },
       });
 
       await tx.auditLog.create({
         data: {
           actorId: user.id,
-          action: "RESERVATION_REQUESTED",
+          action: autoConfirm ? "RESERVATION_CONFIRMED" : "RESERVATION_REQUESTED",
           entityType: "Reservation",
           entityId: created.id,
           details: {
             roomCode: room.code,
-            responsibleUnitId: room.responsibleUnitId,
+            resolvedManagerKind: resolvedManager.kind,
+            resolvedUnitId: resolvedManager.unitId,
             usageType: input.usageType,
+            isEmd: isExamBooking,
             sourceSystem: input.sourceSystem || "WEB",
           },
         },
       });
+
+      if (input.idempotencyKey) {
+        await tx.reservation.update({
+          where: { id: created.id },
+          data: {
+            idempotencyResponse: {
+              id: created.id,
+              referenceCode: created.referenceCode,
+              status: created.status,
+            } as Prisma.InputJsonValue,
+          },
+        });
+      }
 
       return {
         ok: true,
@@ -586,9 +926,9 @@ export async function createReservation(
         data: {
           reservation: created,
           arbitrationTriggered: false,
-          responsibleUnitId: room.responsibleUnitId,
+          resolvedManager,
           roomCode: room.code,
-          autoConfirmed: false,
+          autoConfirmed: autoConfirm,
         },
       };
     });
@@ -601,7 +941,7 @@ export async function createReservation(
       reservation: { id: string; referenceCode: string; roomId: string };
       arbitrationTriggered: boolean;
       notifyExistingOwnerId?: string;
-      responsibleUnitId?: string | null;
+      resolvedManager: Awaited<ReturnType<typeof resolveEffectiveRoomManager>>;
       roomCode: string;
       existingRef?: string;
       arbitrationScope?: string;
@@ -609,31 +949,16 @@ export async function createReservation(
     };
 
     if (payload.arbitrationTriggered) {
-      // Notify assigned department head(s) & existing booking owner ONLY
-      const deptHeads = payload.responsibleUnitId
-        ? await prisma.user.findMany({
-            where: {
-              role: "DEPT_HEAD",
-              unitId: payload.responsibleUnitId,
-              isActive: true,
-            },
-            select: { id: true },
-          })
-        : [];
       await Promise.all([
-        ...deptHeads.map((arb) =>
-          createNotification({
-            userId: arb.id,
-            type: "ARBITRATION_REQUIRED",
-            titleFr: `Arbitrage requis — ${payload.roomCode}`,
-            titleEn: `Arbitration required — ${payload.roomCode}`,
-            titleAr: `مطلوب تحكيم — ${payload.roomCode}`,
-            bodyFr: `La demande ${payload.reservation.referenceCode} entre en conflit avec ${payload.existingRef}.`,
-            bodyEn: `Request ${payload.reservation.referenceCode} conflicts with ${payload.existingRef}.`,
-            bodyAr: `الطلب ${payload.reservation.referenceCode} يتعارض مع الحجز ${payload.existingRef}.`,
-            linkUrl: `/arbitration`,
-          })
-        ),
+        notifyResolvedManagerForRequest({
+          manager: payload.resolvedManager,
+          roomCode: payload.roomCode,
+          referenceCode: payload.reservation.referenceCode,
+          reservationId: payload.reservation.id,
+          type: "ARBITRATION_REQUIRED",
+          existingRef: payload.existingRef,
+          arbitrationScope: payload.arbitrationScope,
+        }),
         payload.notifyExistingOwnerId
           ? createNotification({
               userId: payload.notifyExistingOwnerId,
@@ -648,30 +973,14 @@ export async function createReservation(
             })
           : Promise.resolve(),
       ]);
-    } else if (payload.responsibleUnitId) {
-      const deptHeads = await prisma.user.findMany({
-        where: {
-          role: "DEPT_HEAD",
-          unitId: payload.responsibleUnitId,
-          isActive: true,
-        },
-        select: { id: true },
+    } else if (!payload.autoConfirmed) {
+      await notifyResolvedManagerForRequest({
+        manager: payload.resolvedManager,
+        roomCode: payload.roomCode,
+        referenceCode: payload.reservation.referenceCode,
+        reservationId: payload.reservation.id,
+        type: "RESERVATION_REQUESTED",
       });
-      await Promise.all(
-        deptHeads.map((head) =>
-          createNotification({
-            userId: head.id,
-            type: "RESERVATION_REQUESTED",
-            titleFr: `Nouvelle demande — ${payload.roomCode} (${payload.reservation.referenceCode})`,
-            titleEn: `New booking request — ${payload.roomCode} (${payload.reservation.referenceCode})`,
-            titleAr: `طلب حجز جديد — ${payload.roomCode} (${payload.reservation.referenceCode})`,
-            bodyFr: `Une demande de réservation pour ${payload.roomCode} attend votre décision.`,
-            bodyEn: `A booking request for ${payload.roomCode} is awaiting your approval.`,
-            bodyAr: `طلب حجز للقاعة ${payload.roomCode} بانتظار قراركم.`,
-            linkUrl: `/approvals`,
-          })
-        )
-      );
     }
 
     emitPatrexEvent({
@@ -694,6 +1003,7 @@ export async function createReservation(
       return {
         ok: false,
         status: 409,
+        ruleId: "RG-06",
         code: "CONCURRENT_CONFLICT",
         messageKey: "errors.concurrentConflict",
       };
@@ -709,6 +1019,7 @@ export async function decideReservation(params: {
   reason?: string;
 }): Promise<ServiceResult<unknown>> {
   try {
+    const campusNow = await getCampusNow();
     const txResult = await prisma.$transaction(async (tx) => {
       const existing = await tx.reservation.findUnique({
         where: { id: params.reservationId },
@@ -718,12 +1029,11 @@ export async function decideReservation(params: {
         return { ok: false, status: 404, code: "NOT_FOUND", message: "Reservation not found" };
       }
 
-      // Lock room
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${existing.roomId}))`;
 
       if (params.decision === "CANCEL") {
         if (!canCancelReservation(params.actor, existing)) {
-          return { ok: false, status: 403, code: "FORBIDDEN", messageKey: "errors.forbidden" };
+          return { ok: false, status: 403, ruleId: "RG-09", code: "FORBIDDEN", messageKey: "errors.forbidden" };
         }
         const updated = await tx.reservation.update({
           where: { id: existing.id },
@@ -731,7 +1041,7 @@ export async function decideReservation(params: {
             status: "CANCELLED",
             decisionReason: params.reason || "Cancelled",
             decidedById: params.actor.id,
-            decidedAt: new Date(),
+            decidedAt: campusNow,
           },
         });
         await tx.reservationHistory.create({
@@ -741,7 +1051,7 @@ export async function decideReservation(params: {
             action: "CANCELLED",
             fromStatus: existing.status,
             toStatus: "CANCELLED",
-            note: params.reason || "Cancelled",
+            note: params.reason || "Cancelled (slot released immediately)",
           },
         });
         await tx.auditLog.create({
@@ -756,8 +1066,38 @@ export async function decideReservation(params: {
         return { ok: true, status: 200, data: { updated, existing } };
       }
 
-      if (!canApproveReservation(params.actor, existing.room)) {
-        return { ok: false, status: 403, code: "FORBIDDEN", messageKey: "errors.forbidden" };
+      // RG-03 + RG-09: Resolve effective room manager on this interval and enforce non-self-approval
+      const resolvedManager = await resolveEffectiveRoomManager({
+        roomId: existing.roomId,
+        facultyId: existing.room.facultyId,
+        ownerScope: existing.room.ownerScope,
+        responsibleUnitId: existing.room.responsibleUnitId,
+        start: existing.startTime,
+        end: existing.endTime,
+      });
+
+      const perm = canActAsResolvedRoomManager(
+        params.actor,
+        {
+          kind: resolvedManager.kind,
+          unitId: resolvedManager.unitId,
+          facultyId: resolvedManager.facultyId,
+        },
+        existing.requesterId
+      );
+
+      if (!perm.allowed) {
+        return {
+          ok: false,
+          status: 403,
+          ruleId: perm.reasonKey === "errors.selfApprovalForbidden" ? "RG-09" : "RG-03",
+          code: "FORBIDDEN",
+          messageKey: perm.reasonKey || "errors.forbidden",
+          message:
+            perm.reasonKey === "errors.selfApprovalForbidden"
+              ? "RG-09: Self-approval is strictly forbidden."
+              : "RG-03: Only the resolved room manager may decide this reservation.",
+        };
       }
 
       if (params.decision === "REFUSE") {
@@ -765,9 +1105,9 @@ export async function decideReservation(params: {
           where: { id: existing.id },
           data: {
             status: "REFUSED",
-            decisionReason: params.reason || "Refused by staff",
+            decisionReason: params.reason || "Refused by manager",
             decidedById: params.actor.id,
-            decidedAt: new Date(),
+            decidedAt: campusNow,
           },
         });
         await tx.reservationHistory.create({
@@ -777,7 +1117,7 @@ export async function decideReservation(params: {
             action: "REFUSED",
             fromStatus: existing.status,
             toStatus: "REFUSED",
-            note: params.reason || "Refused by staff",
+            note: params.reason || "Refused by manager",
           },
         });
         await tx.auditLog.create({
@@ -792,12 +1132,13 @@ export async function decideReservation(params: {
         return { ok: true, status: 200, data: { updated, existing } };
       }
 
-      // CONFIRM: verify no overlapping maintenance or confirmed reservation
+      // CONFIRM: verify no overlapping blocking maintenance or confirmed booking
       const [maintOverlap, bookingOverlap] = await Promise.all([
         tx.maintenanceTicket.findFirst({
           where: {
             roomId: existing.roomId,
-            status: { in: ["SCHEDULED", "IN_PROGRESS"] },
+            isBlocking: true,
+            status: { in: ["SCHEDULED", "IN_PROGRESS", "ACCEPTED"] },
             scheduledStart: { lt: existing.endTime },
             scheduledEnd: { gt: existing.startTime },
           },
@@ -821,11 +1162,15 @@ export async function decideReservation(params: {
           endTime: existing.endTime,
           headcount: existing.headcount,
           requiredEquipment: existing.requiredEquipment,
+          usageType: existing.usageType,
+          isEmd: existing.isEmd,
           requesterRole: existing.requester.role,
+          limit: 3,
         });
         return {
           ok: false,
           status: 409,
+          ruleId: "RG-06",
           code: "MAINTENANCE_OVERLAP",
           messageKey: "errors.maintenanceOverlap",
           alternatives,
@@ -840,11 +1185,15 @@ export async function decideReservation(params: {
           endTime: existing.endTime,
           headcount: existing.headcount,
           requiredEquipment: existing.requiredEquipment,
+          usageType: existing.usageType,
+          isEmd: existing.isEmd,
           requesterRole: existing.requester.role,
+          limit: 3,
         });
         return {
           ok: false,
           status: 409,
+          ruleId: "RG-06",
           code: "OVERLAP_CONFLICT",
           messageKey: "errors.overlapConflict",
           alternatives,
@@ -856,9 +1205,9 @@ export async function decideReservation(params: {
         data: {
           status: "CONFIRMED",
           qrToken: existing.qrToken || crypto.randomUUID(),
-          decisionReason: params.reason || "Confirmed by staff",
+          decisionReason: params.reason || "Confirmed by manager",
           decidedById: params.actor.id,
-          decidedAt: new Date(),
+          decidedAt: campusNow,
         },
       });
       await tx.reservationHistory.create({
@@ -868,7 +1217,7 @@ export async function decideReservation(params: {
           action: "CONFIRMED",
           fromStatus: existing.status,
           toStatus: "CONFIRMED",
-          note: params.reason || "Confirmed by staff",
+          note: params.reason || "Confirmed by manager",
         },
       });
       await tx.auditLog.create({
@@ -929,6 +1278,7 @@ export async function decideReservation(params: {
       return {
         ok: false,
         status: 409,
+        ruleId: "RG-06",
         code: "CONCURRENT_CONFLICT",
         messageKey: "errors.concurrentConflict",
       };
@@ -943,6 +1293,7 @@ export async function resolveArbitration(params: {
   decision: "DISPLACE" | "REJECT";
   reason?: string;
 }): Promise<ServiceResult<unknown>> {
+  const campusNow = await getCampusNow();
   const txResult = await prisma.$transaction(async (tx) => {
     const challenging = await tx.reservation.findUnique({
       where: { id: params.challengingReservationId },
@@ -952,8 +1303,15 @@ export async function resolveArbitration(params: {
       return { ok: false, status: 404, code: "ARBITRATION_NOT_FOUND", message: "Pending arbitration not found" };
     }
 
-    if (!canArbitrateReservation(params.actor, challenging.arbitrationScope, challenging.room)) {
-      return { ok: false, status: 403, code: "FORBIDDEN", messageKey: "errors.forbidden" };
+    if (
+      !canArbitrateReservation(
+        params.actor,
+        challenging.arbitrationScope,
+        challenging.room,
+        challenging.requesterId
+      )
+    ) {
+      return { ok: false, status: 403, ruleId: "RG-08", code: "FORBIDDEN", messageKey: "errors.forbidden" };
     }
 
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${challenging.roomId}))`;
@@ -965,7 +1323,7 @@ export async function resolveArbitration(params: {
           status: "REFUSED",
           arbitrationStatus: "RESOLVED_REJECTED",
           decidedById: params.actor.id,
-          decidedAt: new Date(),
+          decidedAt: campusNow,
           decisionReason: params.reason || "Existing reservation maintained by arbitration",
         },
       });
@@ -985,13 +1343,16 @@ export async function resolveArbitration(params: {
           action: "ARBITRATION_RESOLVED_REJECTED",
           entityType: "Reservation",
           entityId: challenging.id,
-          details: { reason: params.reason },
+          details: { reason: params.reason, scope: challenging.arbitrationScope },
         },
       });
-      return { ok: true, status: 200, data: { challenging: updated, displaced: null, roomCode: challenging.room.code } };
+      return {
+        ok: true,
+        status: 200,
+        data: { challenging: updated, displaced: null, roomCode: challenging.room.code },
+      };
     }
 
-    // DISPLACE: Atomically displace overlapping confirmed reservation(s) first, then confirm challenging
     const overlappingConfirmed = await tx.reservation.findMany({
       where: {
         roomId: challenging.roomId,
@@ -1008,10 +1369,10 @@ export async function resolveArbitration(params: {
       const updTarget = await tx.reservation.update({
         where: { id: target.id },
         data: {
-          status: "CANCELLED",
+          status: "DISPLACED",
           displacedById: challenging.id,
           decidedById: params.actor.id,
-          decidedAt: new Date(),
+          decidedAt: campusNow,
           decisionReason:
             params.reason || `Displaced by priority arbitration (${challenging.referenceCode})`,
         },
@@ -1022,12 +1383,16 @@ export async function resolveArbitration(params: {
           actorId: params.actor.id,
           action: "DISPLACED_BY_ARBITRATION",
           fromStatus: "CONFIRMED",
-          toStatus: "CANCELLED",
+          toStatus: "DISPLACED",
           note: `Displaced in favor of ${challenging.referenceCode} (${challenging.usageType})`,
           metadata: { displacedById: challenging.id },
         },
       });
-      displacedList.push({ updated: updTarget, requesterId: target.requesterId, ref: target.referenceCode });
+      displacedList.push({
+        updated: updTarget,
+        requesterId: target.requesterId,
+        ref: target.referenceCode,
+      });
     }
 
     const confirmed = await tx.reservation.update({
@@ -1037,7 +1402,7 @@ export async function resolveArbitration(params: {
         arbitrationStatus: "RESOLVED_DISPLACED",
         qrToken: challenging.qrToken || crypto.randomUUID(),
         decidedById: params.actor.id,
-        decidedAt: new Date(),
+        decidedAt: campusNow,
         decisionReason: params.reason || "Approved via priority arbitration",
       },
     });
@@ -1062,6 +1427,7 @@ export async function resolveArbitration(params: {
         details: {
           displacedIds: displacedList.map((d) => d.updated.id),
           reason: params.reason,
+          scope: challenging.arbitrationScope,
         },
       },
     });
@@ -1080,7 +1446,13 @@ export async function resolveArbitration(params: {
   if (!txResult.ok) return txResult;
 
   const resData = txResult.data as {
-    challenging: { id: string; requesterId: string; referenceCode: string; roomId: string; status: ReservationStatus };
+    challenging: {
+      id: string;
+      requesterId: string;
+      referenceCode: string;
+      roomId: string;
+      status: ReservationStatus;
+    };
     displaced: Array<{ updated: { id: string }; requesterId: string; ref: string }> | null;
     roomCode: string;
   };
@@ -1103,7 +1475,8 @@ export async function resolveArbitration(params: {
 
   await createNotification({
     userId: resData.challenging.requesterId,
-    type: resData.challenging.status === "CONFIRMED" ? "ARBITRATION_APPROVED" : "ARBITRATION_REJECTED",
+    type:
+      resData.challenging.status === "CONFIRMED" ? "ARBITRATION_APPROVED" : "ARBITRATION_REJECTED",
     titleFr: `Décision d'arbitrage — ${resData.challenging.referenceCode}`,
     titleEn: `Arbitration decision — ${resData.challenging.referenceCode}`,
     titleAr: `قرار التحكيم — ${resData.challenging.referenceCode}`,
@@ -1136,34 +1509,105 @@ export interface RecurrenceOccurrenceCheck {
   startTime: string;
   endTime: string;
   compatible: boolean;
+  skippedHoliday?: boolean;
+  ruleId?: string;
   conflictReason?: string;
 }
 
 export async function previewWeeklyRecurrence(params: {
   roomId: string;
-  startDate: string; // YYYY-MM-DD
-  endDate: string;   // YYYY-MM-DD
-  startTimeStr: string; // HH:MM
-  endTimeStr: string;   // HH:MM
+  startDate: string;
+  endDate: string;
+  startTimeStr: string;
+  endTimeStr: string;
+  isApiClient?: boolean;
+  systemCode?: "R2" | "R6";
 }): Promise<{ ok: boolean; error?: string; occurrences: RecurrenceOccurrenceCheck[] }> {
-  const startDay = new Date(`${params.startDate}T00:00:00+01:00`);
-  const endDay = new Date(`${params.endDate}T00:00:00+01:00`);
+  const room = await prisma.room.findUnique({ where: { id: params.roomId } });
+  if (!room) return { ok: false, error: "Room not found", occurrences: [] };
+
+  const startDay = parseAlgiersDateTime(params.startDate, "00:00");
+  const endDay = parseAlgiersDateTime(params.endDate, "00:00");
   if (Number.isNaN(startDay.getTime()) || Number.isNaN(endDay.getTime()) || endDay < startDay) {
     return { ok: false, error: "Invalid recurrence date range", occurrences: [] };
   }
 
   const occurrences: RecurrenceOccurrenceCheck[] = [];
-  const cursor = new Date(startDay);
+  let currentDateStr = params.startDate;
   let safety = 0;
 
-  while (cursor <= endDay && safety < 30) {
+  while (currentDateStr <= params.endDate && safety < 35) {
     safety++;
-    const dayKey = getDateKeyInZone(cursor);
-    const slotStart = new Date(`${dayKey}T${params.startTimeStr}:00+01:00`);
-    const slotEnd = new Date(`${dayKey}T${params.endTimeStr}:00+01:00`);
+    const slotStart = parseAlgiersDateTime(currentDateStr, params.startTimeStr);
+    const slotEnd = parseAlgiersDateTime(currentDateStr, params.endTimeStr);
 
     if (slotEnd <= slotStart) {
       return { ok: false, error: "End time must be after start time", occurrences: [] };
+    }
+
+    const openingOk = await checkBuildingOpeningWindow({
+      buildingId: room.buildingId,
+      roomId: room.id,
+      facultyId: room.facultyId,
+      start: slotStart,
+      end: slotEnd,
+    });
+    if (!openingOk.ok) {
+      occurrences.push({
+        date: currentDateStr,
+        startTime: slotStart.toISOString(),
+        endTime: slotEnd.toISOString(),
+        compatible: false,
+        ruleId: "RG-05",
+        conflictReason: openingOk.reason,
+      });
+      currentDateStr = addDaysToDateStr(currentDateStr, 7);
+      continue;
+    }
+
+    const managerCheck = await resolveEffectiveRoomManager({
+      roomId: room.id,
+      facultyId: room.facultyId,
+      ownerScope: room.ownerScope,
+      responsibleUnitId: room.responsibleUnitId,
+      start: slotStart,
+      end: slotEnd,
+      isApiClient: params.isApiClient,
+      systemCode: params.systemCode,
+    });
+    if (!managerCheck.ok) {
+      occurrences.push({
+        date: currentDateStr,
+        startTime: slotStart.toISOString(),
+        endTime: slotEnd.toISOString(),
+        compatible: false,
+        ruleId: managerCheck.ruleId || "RG-02",
+        conflictReason: managerCheck.reason,
+      });
+      currentDateStr = addDaysToDateStr(currentDateStr, 7);
+      continue;
+    }
+
+    const calCheck = await checkAcademicCalendarAndRamadan({
+      facultyId: room.facultyId,
+      buildingId: room.buildingId,
+      roomId: room.id,
+      unitId: managerCheck.unitId,
+      start: slotStart,
+      end: slotEnd,
+    });
+    if (!calCheck.ok) {
+      occurrences.push({
+        date: currentDateStr,
+        startTime: slotStart.toISOString(),
+        endTime: slotEnd.toISOString(),
+        compatible: false,
+        skippedHoliday: calCheck.code === "ACADEMIC_HOLIDAY_BLOCKED",
+        ruleId: "RG-04",
+        conflictReason: calCheck.reason,
+      });
+      currentDateStr = addDaysToDateStr(currentDateStr, 7);
+      continue;
     }
 
     const [bookingConflict, maintConflict] = await Promise.all([
@@ -1179,7 +1623,8 @@ export async function previewWeeklyRecurrence(params: {
       prisma.maintenanceTicket.findFirst({
         where: {
           roomId: params.roomId,
-          status: { in: ["SCHEDULED", "IN_PROGRESS"] },
+          isBlocking: true,
+          status: { in: ["SCHEDULED", "IN_PROGRESS", "ACCEPTED"] },
           scheduledStart: { lt: slotEnd },
           scheduledEnd: { gt: slotStart },
         },
@@ -1189,35 +1634,40 @@ export async function previewWeeklyRecurrence(params: {
 
     if (maintConflict) {
       occurrences.push({
-        date: dayKey,
+        date: currentDateStr,
         startTime: slotStart.toISOString(),
         endTime: slotEnd.toISOString(),
         compatible: false,
+        ruleId: "RG-06",
         conflictReason: `Maintenance ${maintConflict.ticketNumber}`,
       });
     } else if (bookingConflict) {
       occurrences.push({
-        date: dayKey,
+        date: currentDateStr,
         startTime: slotStart.toISOString(),
         endTime: slotEnd.toISOString(),
         compatible: false,
+        ruleId: "RG-06",
         conflictReason: `Booking ${bookingConflict.referenceCode} (${bookingConflict.usageType})`,
       });
     } else {
       occurrences.push({
-        date: dayKey,
+        date: currentDateStr,
         startTime: slotStart.toISOString(),
         endTime: slotEnd.toISOString(),
         compatible: true,
       });
     }
 
-    cursor.setUTCDate(cursor.getUTCDate() + 7);
+    currentDateStr = addDaysToDateStr(currentDateStr, 7);
   }
 
   return { ok: true, occurrences };
 }
 
+/**
+ * Manual UI weekly recurrence (creates REQUESTED reservations) or W4 R2 EDT series (auto-confirms free published occurrences, skips holidays, returns per-occurrence conflicts without rollback).
+ */
 export async function createWeeklyRecurrence(
   user: SessionUser,
   params: {
@@ -1227,35 +1677,87 @@ export async function createWeeklyRecurrence(
     startTimeStr: string;
     endTimeStr: string;
     usageType: UsageType;
+    isEmd?: boolean;
     purpose: string;
     headcount: number;
     requiredEquipment: string[];
-  }
+    idempotencyKey?: string;
+  },
+  options?: { isApiClient?: boolean; sourceSystem?: "WEB" | "R2" | "R6" }
 ) {
+  if (params.idempotencyKey) {
+    const cached = await prisma.auditLog.findFirst({
+      where: {
+        action: "SERIES_IDEMPOTENCY_SNAPSHOT",
+        entityId: params.idempotencyKey,
+      },
+    });
+    if (cached?.details) {
+      return {
+        ok: true,
+        status: 200,
+        data: cached.details as {
+          series: unknown;
+          booked: unknown[];
+          skippedHolidays: unknown[];
+          conflicts: unknown[];
+        },
+      };
+    }
+  }
+
   const room = await prisma.room.findUnique({ where: { id: params.roomId } });
   if (!room) {
     return { ok: false, status: 404, messageKey: "errors.roomNotFound" };
   }
-  const rolePerm = canRequestUsageType(user, params.usageType, room);
+
+  const rolePerm = canRequestUsageType(user, params.usageType, room, {
+    isApiClient: options?.isApiClient,
+  });
   if (!rolePerm.allowed) {
-    return { ok: false, status: 403, messageKey: rolePerm.reasonKey };
-  }
-  if (params.headcount < 1 || params.headcount > room.maxCapacity) {
-    return { ok: false, status: 400, messageKey: "errors.capacityExceeded" };
-  }
-  if (!params.requiredEquipment.every((eq) => room.facilities.includes(eq))) {
-    return { ok: false, status: 400, messageKey: "errors.missingEquipment" };
+    return { ok: false, status: 403, ruleId: "RG-09", messageKey: rolePerm.reasonKey };
   }
 
-  const preview = await previewWeeklyRecurrence(params);
+  const typeCompat = isRoomTypeCompatible(room.type, params.usageType);
+  if (!typeCompat.ok) {
+    return { ok: false, status: 400, ruleId: "RG-06", message: typeCompat.reason };
+  }
+
+  const isExam = Boolean(params.isEmd || params.usageType === "EXAM");
+  if (isExam && (params.headcount < 1 || params.headcount > room.examCapacity)) {
+    return {
+      ok: false,
+      status: 400,
+      ruleId: "RG-07",
+      code: "EXAM_CAPACITY_EXCEEDED",
+      message: `RG-07: Headcount (${params.headcount}) exceeds exam capacity (${room.examCapacity}).`,
+    };
+  }
+  if (!isExam && (params.headcount < 1 || params.headcount > room.maxCapacity)) {
+    return { ok: false, status: 400, ruleId: "RG-06", messageKey: "errors.capacityExceeded" };
+  }
+  if (!params.requiredEquipment.every((eq) => room.facilities.includes(eq))) {
+    return { ok: false, status: 400, ruleId: "RG-06", messageKey: "errors.missingEquipment" };
+  }
+
+  const systemCode =
+    options?.sourceSystem === "R2" ? "R2" : options?.sourceSystem === "R6" ? "R6" : undefined;
+
+  const preview = await previewWeeklyRecurrence({
+    ...params,
+    isApiClient: options?.isApiClient,
+    systemCode,
+  });
   if (!preview.ok) {
     return { ok: false, status: 400, message: preview.error };
   }
 
-  // New policy: all occurrences start strictly as REQUESTED for department head review
-  const autoApprove = false;
+  // W4 R2 EDT auto-confirms compatible occurrences inside published slots
+  const autoApprove = Boolean(options?.isApiClient && options?.sourceSystem === "R2");
 
-  const bookedReservations: Array<{ id: string; referenceCode: string; date: string; status: string }> = [];
+  const bookedReservations: Array<{ id: string; referenceCode: string; date: string; status: string }> =
+    [];
+  const skippedHolidays: RecurrenceOccurrenceCheck[] = [];
   const conflicts: RecurrenceOccurrenceCheck[] = [];
 
   const series = await prisma.recurrenceSeries.create({
@@ -1266,8 +1768,8 @@ export async function createWeeklyRecurrence(
       purpose: params.purpose,
       headcount: params.headcount,
       requiredEquipment: params.requiredEquipment,
-      startDate: new Date(`${params.startDate}T00:00:00+01:00`),
-      endDate: new Date(`${params.endDate}T00:00:00+01:00`),
+      startDate: parseAlgiersDateTime(params.startDate, "00:00"),
+      endDate: parseAlgiersDateTime(params.endDate, "00:00"),
       startTimeStr: params.startTimeStr,
       endTimeStr: params.endTimeStr,
       totalOccurrences: preview.occurrences.length,
@@ -1277,9 +1779,15 @@ export async function createWeeklyRecurrence(
     },
   });
 
+  const campusNow = await getCampusNow();
+
   for (const occ of preview.occurrences) {
     if (!occ.compatible) {
-      conflicts.push(occ);
+      if (occ.skippedHoliday) {
+        skippedHolidays.push(occ);
+      } else {
+        conflicts.push(occ);
+      }
       continue;
     }
 
@@ -1302,7 +1810,8 @@ export async function createWeeklyRecurrence(
           tx.maintenanceTicket.findFirst({
             where: {
               roomId: room.id,
-              status: { in: ["SCHEDULED", "IN_PROGRESS"] },
+              isBlocking: true,
+              status: { in: ["SCHEDULED", "IN_PROGRESS", "ACCEPTED"] },
               scheduledStart: { lt: endTime },
               scheduledEnd: { gt: startTime },
             },
@@ -1317,27 +1826,29 @@ export async function createWeeklyRecurrence(
         const status: ReservationStatus = autoApprove ? "CONFIRMED" : "REQUESTED";
         const res = await tx.reservation.create({
           data: {
-            referenceCode: generateReferenceCode("SEM"),
+            referenceCode: generateReferenceCode(autoApprove ? "R2S" : "SEM"),
             roomId: room.id,
             requesterId: user.id,
             startTime,
             endTime,
             purpose: params.purpose,
             usageType: params.usageType,
+            isEmd: isExam,
             headcount: params.headcount,
             requiredEquipment: params.requiredEquipment,
             status,
             qrToken: autoApprove ? crypto.randomUUID() : null,
             recurrenceSeriesId: series.id,
-            decidedAt: autoApprove ? new Date() : null,
-            decisionReason: autoApprove ? "Auto-approved semester recurrence" : null,
+            sourceSystem: options?.sourceSystem || "WEB",
+            decidedAt: autoApprove ? campusNow : null,
+            decisionReason: autoApprove ? "W4 R2 EDT auto-confirmed published weekly occurrence" : null,
           },
         });
         await tx.reservationHistory.create({
           data: {
             reservationId: res.id,
             actorId: user.id,
-            action: autoApprove ? "RECURRENCE_AUTO_CONFIRMED" : "RECURRENCE_REQUESTED",
+            action: autoApprove ? "R2_SERIES_AUTO_CONFIRMED" : "RECURRENCE_REQUESTED",
             toStatus: status,
             note: `Semester series ${series.id}`,
           },
@@ -1365,19 +1876,170 @@ export async function createWeeklyRecurrence(
     data: {
       bookedCount: bookedReservations.length,
       conflictCount: conflicts.length,
-      conflictsJson: conflicts as unknown as Prisma.InputJsonValue,
+      conflictsJson: [...conflicts, ...skippedHolidays] as unknown as Prisma.InputJsonValue,
     },
   });
+
+  const responsePayload = {
+    series: updatedSeries,
+    booked: bookedReservations,
+    skippedHolidays,
+    conflicts,
+  };
+
+  if (params.idempotencyKey) {
+    await prisma.auditLog.create({
+      data: {
+        actorId: user.id,
+        action: "SERIES_IDEMPOTENCY_SNAPSHOT",
+        entityType: "RecurrenceSeries",
+        entityId: params.idempotencyKey,
+        details: responsePayload as unknown as Prisma.InputJsonValue,
+      },
+    });
+  }
 
   emitPatrexEvent({ type: "reservation.created", roomId: room.id });
 
   return {
     ok: true,
     status: 201,
-    data: {
-      series: updatedSeries,
-      booked: bookedReservations,
-      conflicts,
-    },
+    data: responsePayload,
   };
+}
+
+/**
+ * RG-11 / CA-04: Imports R2 attendance open/closed signals to compute actual room usage vs reserved hours.
+ */
+export async function importR2Attendance(
+  actor: SessionUser,
+  records: Array<{
+    reservationId?: string;
+    referenceCode?: string;
+    attendanceOpened: boolean;
+    recordedAt?: Date;
+  }>
+) {
+  const now = await getCampusNow();
+  let updatedCount = 0;
+  const skipped: string[] = [];
+
+  for (const rec of records) {
+    const where = rec.reservationId
+      ? { id: rec.reservationId }
+      : rec.referenceCode
+        ? { referenceCode: rec.referenceCode }
+        : null;
+    if (!where) {
+      skipped.push("Missing reservationId or referenceCode");
+      continue;
+    }
+
+    const res = await prisma.reservation.findUnique({ where });
+    if (!res) {
+      skipped.push(rec.referenceCode || rec.reservationId || "Unknown");
+      continue;
+    }
+
+    const nextStatus: UsageDeclarationStatus = rec.attendanceOpened ? "USED" : "NOT_USED";
+    await prisma.$transaction(async (tx) => {
+      await tx.reservation.update({
+        where: { id: res.id },
+        data: {
+          attendanceOpened: rec.attendanceOpened,
+          usageStatus: nextStatus,
+          usageSource: UsageDeclarationSource.R2_ATTENDANCE_IMPORT,
+          usageDeclaredAt: rec.recordedAt ?? now,
+          usageDeclaredById: actor.id,
+        },
+      });
+      await tx.reservationHistory.create({
+        data: {
+          reservationId: res.id,
+          actorId: actor.id,
+          action: "R2_ATTENDANCE_IMPORTED",
+          note: `R2 attendance opened=${rec.attendanceOpened} -> usageStatus=${nextStatus}`,
+        },
+      });
+    });
+    updatedCount++;
+  }
+
+  await prisma.auditLog.create({
+    data: {
+      actorId: actor.id,
+      action: "R2_ATTENDANCE_BATCH_IMPORTED",
+      entityType: "Reservation",
+      entityId: "BATCH",
+      details: { totalSubmitted: records.length, updatedCount, skippedCount: skipped.length },
+    },
+  });
+
+  emitPatrexEvent({ type: "reservation.updated" });
+  return { ok: true as const, status: 200, updatedCount, skipped };
+}
+
+/**
+ * RG-11 / CA-04: Post-session self-declaration for completed non-R2/off-EDT confirmed bookings.
+ */
+export async function declareBookingUsage(
+  actor: SessionUser,
+  reservationId: string,
+  usageStatus: Exclude<UsageDeclarationStatus, "UNKNOWN">,
+  note?: string
+) {
+  const now = await getCampusNow();
+  const res = await prisma.reservation.findUnique({ where: { id: reservationId } });
+  if (!res) return { ok: false as const, status: 404, message: "Reservation not found." };
+
+  if (res.requesterId !== actor.id) {
+    return {
+      ok: false as const,
+      status: 403,
+      message: "RG-11: Only the original requester can declare post-session actual usage.",
+    };
+  }
+  if (res.status !== "CONFIRMED") {
+    return { ok: false as const, status: 400, message: "Only confirmed reservations can be declared." };
+  }
+  if (res.endTime > now) {
+    return {
+      ok: false as const,
+      status: 400,
+      message: "Actual usage can only be declared after the booked session ends.",
+    };
+  }
+
+  const updated = await prisma.$transaction(async (tx) => {
+    const row = await tx.reservation.update({
+      where: { id: res.id },
+      data: {
+        usageStatus,
+        usageSource: UsageDeclarationSource.REQUESTER_SELF_DECLARATION,
+        usageDeclaredAt: now,
+        usageDeclaredById: actor.id,
+      },
+    });
+    await tx.reservationHistory.create({
+      data: {
+        reservationId: res.id,
+        actorId: actor.id,
+        action: "USAGE_DECLARED",
+        note: `Requester declared actual usage: ${usageStatus}${note ? ` (${note})` : ""}`,
+      },
+    });
+    await tx.auditLog.create({
+      data: {
+        actorId: actor.id,
+        action: "RESERVATION_USAGE_DECLARED",
+        entityType: "Reservation",
+        entityId: res.id,
+        details: { usageStatus, note: note ?? null },
+      },
+    });
+    return row;
+  });
+
+  emitPatrexEvent({ type: "reservation.updated", roomId: res.roomId, reservationId: res.id });
+  return { ok: true as const, status: 200, reservation: updated };
 }

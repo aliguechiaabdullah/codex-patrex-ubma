@@ -5,49 +5,56 @@ import { prisma } from "@/lib/prisma";
 import { authenticateApiRequest } from "@/lib/api-auth";
 import { createReservation } from "@/lib/services/reservations";
 
-const bodySchema = z.object({
-  roomId: z.string().optional(),
+const apiReservationSchema = z.object({
   roomCode: z.string().optional(),
+  roomId: z.string().optional(),
   startTime: z.string().min(1),
   endTime: z.string().min(1),
   purpose: z.string().min(2).max(300),
   usageType: z.nativeEnum(UsageType),
+  isEmd: z.boolean().optional(),
   headcount: z.number().int().min(1),
   requiredEquipment: z.array(z.string()).default([]),
+  wheelchairAccessRequired: z.boolean().optional(),
   idempotencyKey: z.string().optional(),
 });
 
+/**
+ * AP-03 Single Reservation Create (PROVISIONAL — awaiting organizers' shared OpenAPI file).
+ */
 export async function POST(req: NextRequest) {
   const client = await authenticateApiRequest(req);
   if (!client) {
-    return NextResponse.json({ error: "Unauthorized: valid X-API-Key required" }, { status: 401 });
+    return NextResponse.json({ error: "Unauthorized: invalid or missing X-API-Key" }, { status: 401 });
   }
 
-  const raw = await req.json().catch(() => null);
-  const parsed = bodySchema.safeParse(raw);
+  const body = await req.json().catch(() => null);
+  const parsed = apiReservationSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: "Invalid request payload", details: parsed.error.flatten() }, { status: 400 });
+    return NextResponse.json(
+      { error: "Invalid request payload", details: parsed.error.flatten() },
+      { status: 400 }
+    );
   }
 
   let targetRoomId = parsed.data.roomId;
   if (!targetRoomId && parsed.data.roomCode) {
-    const room = await prisma.room.findUnique({
-      where: { code: parsed.data.roomCode.trim() },
-      select: { id: true },
-    });
+    const room = await prisma.room.findUnique({ where: { code: parsed.data.roomCode } });
     if (!room) {
-      return NextResponse.json({ error: `Room '${parsed.data.roomCode}' not found` }, { status: 404 });
+      return NextResponse.json(
+        { error: `Room '${parsed.data.roomCode}' not found`, code: "ROOM_NOT_FOUND" },
+        { status: 404 }
+      );
     }
     targetRoomId = room.id;
   }
 
   if (!targetRoomId) {
-    return NextResponse.json({ error: "roomId or roomCode is required" }, { status: 400 });
+    return NextResponse.json({ error: "Either roomCode or roomId is required" }, { status: 400 });
   }
 
-  const headerIdem = req.headers.get("idempotency-key")?.trim();
-  const effectiveKey = headerIdem || parsed.data.idempotencyKey;
-  const scopedKey = effectiveKey ? `${client.systemCode}:${effectiveKey}` : undefined;
+  const headerIdem = req.headers.get("idempotency-key") || undefined;
+  const idempotencyKey = parsed.data.idempotencyKey || headerIdem;
 
   const result = await createReservation(
     client.actingUser,
@@ -57,10 +64,12 @@ export async function POST(req: NextRequest) {
       endTime: new Date(parsed.data.endTime),
       purpose: parsed.data.purpose,
       usageType: parsed.data.usageType,
+      isEmd: parsed.data.isEmd,
       headcount: parsed.data.headcount,
       requiredEquipment: parsed.data.requiredEquipment,
+      wheelchairAccessRequired: parsed.data.wheelchairAccessRequired,
       sourceSystem: client.systemCode,
-      idempotencyKey: scopedKey,
+      idempotencyKey,
     },
     { isApiClient: true }
   );
@@ -68,9 +77,13 @@ export async function POST(req: NextRequest) {
   if (!result.ok) {
     return NextResponse.json(
       {
-        error: result.message || result.code,
+        provisional: true,
+        error: result.message || result.code || "Reservation rejected",
+        ruleId: result.ruleId ?? null,
         code: result.code,
+        messageKey: result.messageKey,
         alternatives: result.alternatives || [],
+        conflictingReservation: result.conflictingReservation,
       },
       { status: result.status }
     );
@@ -78,9 +91,9 @@ export async function POST(req: NextRequest) {
 
   return NextResponse.json(
     {
-      sourceSystem: client.systemCode,
-      idempotentReplay: result.status === 200,
-      ...(result.data as object),
+      provisional: true,
+      client: client.systemCode,
+      ...result.data,
     },
     { status: result.status }
   );

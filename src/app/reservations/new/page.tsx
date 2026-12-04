@@ -5,7 +5,14 @@ import { AccessDeniedCard } from "@/components/AccessDeniedCard";
 
 export default async function NewReservationPage() {
   const user = await requireAuthenticatedUser();
-  const canBook = ["STUDENT", "TEACHER", "DEPT_HEAD", "LAB_DIRECTOR"].includes(user.role);
+  const canBook = [
+    "TEACHER",
+    "DEPT_HEAD",
+    "LAB_DIRECTOR",
+    "FACULTY_ROOM_MANAGER",
+    "FACULTY",
+    "RECTORATE",
+  ].includes(user.role);
   return (
     <AuthenticatedPage user={user}>
       {canBook ? (

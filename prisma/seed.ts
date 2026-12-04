@@ -1,19 +1,24 @@
-import fs from "node:fs/promises";
-import path from "node:path";
 import crypto from "node:crypto";
 import {
+  AcademicCalendarType,
+  AllocationStatus,
+  MaintenanceInterventionType,
+  MaintenanceStatus,
+  OwnerScope,
   PrismaClient,
   ReservationStatus,
   RoomCondition,
   RoomStatus,
   RoomType,
-  UsageType,
-  UrgencyLevel,
-  MaintenanceStatus,
-  MaintenanceInterventionType,
+  SemesterStatus,
   TicketCategory,
+  UrgencyLevel,
+  UsageDeclarationSource,
+  UsageDeclarationStatus,
+  UsageType,
 } from "@prisma/client";
 import bcrypt from "bcryptjs";
+import ubmaRef from "./ubma-reference.json";
 
 const prisma = new PrismaClient();
 
@@ -31,18 +36,33 @@ function algiersDateStr(offsetDays: number): string {
   }).format(d);
 }
 
-export async function runSeed() {
-  console.log("[seed] Resetting & seeding Patrex campus database...");
+function algiersSlot(offsetDays: number, hhmm: string): Date {
+  return new Date(`${algiersDateStr(offsetDays)}T${hhmm}:00+01:00`);
+}
 
-  // Guard: dev/demo only unless explicitly forced
+function examCap(normalCapacity: number): number {
+  return Math.max(1, Math.floor(normalCapacity * 0.5));
+}
+
+export async function runSeed() {
+  console.log("[seed] Resetting & seeding Patrex R13 v2.0 database...");
+
   if (process.env.NODE_ENV === "production" && process.env.ALLOW_PROD_SEED !== "true") {
     throw new Error("Refusing to run dev seed in production without ALLOW_PROD_SEED=true");
   }
 
-  // Clean tables in dependency order
   await prisma.$transaction([
+    prisma.webhookDeliveryLog.deleteMany(),
     prisma.auditLog.deleteMany(),
     prisma.notification.deleteMany(),
+    prisma.calendarDerogation.deleteMany(),
+    prisma.ramadanTimetableSlot.deleteMany(),
+    prisma.academicCalendarEntry.deleteMany(),
+    prisma.sharedAllocationSlot.deleteMany(),
+    prisma.semesterRoomAllocation.deleteMany(),
+    prisma.academicSemester.deleteMany(),
+    prisma.inventoryMovement.deleteMany(),
+    prisma.inventoryItem.deleteMany(),
     prisma.reservationHistory.deleteMany(),
     prisma.reservation.deleteMany(),
     prisma.recurrenceSeries.deleteMany(),
@@ -58,6 +78,7 @@ export async function runSeed() {
     prisma.externalRentalWindow.deleteMany(),
     prisma.roomScheduleException.deleteMany(),
     prisma.roomOpeningSchedule.deleteMany(),
+    prisma.buildingOpeningSchedule.deleteMany(),
     prisma.roomTypeTariff.deleteMany(),
     prisma.room.deleteMany(),
     prisma.floor.deleteMany(),
@@ -71,423 +92,284 @@ export async function runSeed() {
     prisma.university.deleteMany(),
   ]);
 
-  // 1. University & Faculties (Faculty A: FAC-SI, Faculty B: FAC-SCI)
+  // 1. Verified University + 8 Official UBMA Faculties (from prisma/ubma-reference.json)
   const uni = await prisma.university.create({
     data: {
-      code: "UBMA",
-      name: "Université Badji Mokhtar Annaba",
-      nameEn: "Badji Mokhtar University Annaba",
-      nameAr: "جامعة باجي مختار عنابة",
-      city: "Annaba",
+      code: ubmaRef.university.code,
+      name: ubmaRef.university.name,
+      nameEn: ubmaRef.university.nameEn,
+      nameAr: ubmaRef.university.nameAr,
+      city: ubmaRef.university.city,
     },
   });
 
-  const [faculty, facultyB] = await Promise.all([
-    prisma.faculty.create({
+  const facultyByCode = new Map<string, { id: string; code: string; name: string }>();
+  for (const f of ubmaRef.faculties) {
+    const created = await prisma.faculty.create({
       data: {
         universityId: uni.id,
-        code: "FAC-SI",
-        name: "Faculté des Sciences de l'Ingéniorat",
-        nameEn: "Faculty of Engineering Sciences",
-        nameAr: "كلية علوم الهندسة",
+        code: f.code,
+        name: f.name,
+        nameEn: f.nameEn,
+        nameAr: f.nameAr,
       },
-    }),
-    prisma.faculty.create({
-      data: {
-        universityId: uni.id,
-        code: "FAC-SCI",
-        name: "Faculté des Sciences",
-        nameEn: "Faculty of Sciences",
-        nameAr: "كلية العلوم",
-      },
-    }),
-  ]);
+    });
+    facultyByCode.set(created.code, created);
+  }
 
-  // 2. Organizational Units across Faculty A & Faculty B
-  const [
-    unitInfo,
-    unitMeca,
-    unitLabIa,
-    unitService,
-    unitFaculty,
-    unitRectorate,
-    unitMath,
-    unitPhys,
-    unitServiceB,
-    unitFacultyB,
-  ] = await Promise.all([
-    prisma.organizationalUnit.create({
-      data: {
-        facultyId: faculty.id,
-        code: "DEPT-INFO",
-        name: "Département Informatique",
-        nameEn: "Computer Science Department",
-        nameAr: "قسم الإعلام الآلي",
-        type: "DEPARTMENT",
-      },
-    }),
-    prisma.organizationalUnit.create({
-      data: {
-        facultyId: faculty.id,
-        code: "DEPT-MECA",
-        name: "Département Génie Mécanique",
-        nameEn: "Mechanical Engineering Department",
-        nameAr: "قسم الهندسة الميكانيكية",
-        type: "DEPARTMENT",
-      },
-    }),
-    prisma.organizationalUnit.create({
-      data: {
-        facultyId: faculty.id,
-        code: "LAB-IA",
-        name: "Laboratoire Systèmes Intelligents & IA",
-        nameEn: "Intelligent Systems & AI Lab",
-        nameAr: "مخبر الأنظمة الذكية والذكاء الاصطناعي",
-        type: "LAB",
-      },
-    }),
-    prisma.organizationalUnit.create({
-      data: {
-        facultyId: faculty.id,
-        code: "SRV-PATRIMOINE",
-        name: "Service Patrimoine & Maintenance (ATS Fac. SI)",
-        nameEn: "Property & Maintenance Office (Eng. Faculty ATS)",
-        nameAr: "مصلحة الممتلكات والصيانة (كلية الهندسة)",
-        type: "SERVICE",
-      },
-    }),
-    prisma.organizationalUnit.create({
-      data: {
-        facultyId: faculty.id,
-        code: "DEC-SI",
-        name: "Décanat Faculté SI (Faculté A)",
-        nameEn: "Engineering Faculty Deanery (Faculty A)",
-        nameAr: "عمادة كلية علوم الهندسة (الكلية أ)",
-        type: "FACULTY_ADMIN",
-      },
-    }),
-    prisma.organizationalUnit.create({
-      data: {
-        facultyId: faculty.id,
-        code: "RECTORAT",
-        name: "Rectorat de l'Université",
-        nameEn: "University Rectorate",
-        nameAr: "رئاسة الجامعة",
-        type: "RECTORATE",
-      },
-    }),
-    prisma.organizationalUnit.create({
-      data: {
-        facultyId: facultyB.id,
-        code: "DEPT-MATH",
-        name: "Département Mathématiques",
-        nameEn: "Mathematics Department",
-        nameAr: "قسم الرياضيات",
-        type: "DEPARTMENT",
-      },
-    }),
-    prisma.organizationalUnit.create({
-      data: {
-        facultyId: facultyB.id,
-        code: "DEPT-PHYS",
-        name: "Département Physique",
-        nameEn: "Physics Department",
-        nameAr: "قسم الفيزياء",
-        type: "DEPARTMENT",
-      },
-    }),
-    prisma.organizationalUnit.create({
-      data: {
-        facultyId: facultyB.id,
-        code: "SRV-SCI",
-        name: "Service Maintenance (ATS Fac. Sciences)",
-        nameEn: "Maintenance Office (Sciences Faculty ATS)",
-        nameAr: "مصلحة الصيانة (كلية العلوم)",
-        type: "SERVICE",
-      },
-    }),
-    prisma.organizationalUnit.create({
-      data: {
-        facultyId: facultyB.id,
-        code: "DEC-SCI",
-        name: "Décanat Faculté Sciences (Faculté B)",
-        nameEn: "Sciences Faculty Deanery (Faculty B)",
-        nameAr: "عمادة كلية العلوم (الكلية ب)",
-        type: "FACULTY_ADMIN",
-      },
-    }),
-  ]);
+  const facTec = facultyByCode.get("FAC-TEC")!;
 
-  // 3. Users (all roles across Faculty A & Faculty B)
-  const pwHash = await bcrypt.hash("Patrex2026!", 10);
+  // 2. Organizational Units (FAC-TEC verified depts + services/lab + 1 dept per remaining faculty)
+  const facTecSpec = ubmaRef.faculties.find((f) => f.code === "FAC-TEC")!;
+  const unitByCode = new Map<string, { id: string; code: string; facultyId: string }>();
+
+  for (const d of facTecSpec.departments || []) {
+    const u = await prisma.organizationalUnit.create({
+      data: {
+        facultyId: facTec.id,
+        code: d.code,
+        name: d.name,
+        nameEn: d.nameEn,
+        nameAr: d.nameAr,
+        type: "DEPARTMENT",
+      },
+    });
+    unitByCode.set(u.code, u);
+  }
+
+  const extraUnitsData = [
+    { facultyId: facTec.id, code: "FAC-TEC-ADMIN", name: "Décanat & SG — Faculté de Technologie", nameEn: "Dean & Faculty Admin — FAC-TEC", nameAr: "عمادة كلية التكنولوجيا", type: "FACULTY_ADMIN" as const },
+    { facultyId: facTec.id, code: "SVC-PAT-TEC", name: "Service Patrimoine & Maintenance — FAC-TEC", nameEn: "Assets & Maintenance Service", nameAr: "مصلحة الممتلكات والصيانة", type: "SERVICE" as const },
+    { facultyId: facTec.id, code: "LRI-INFO", name: "Laboratoire LRI — Informatique", nameEn: "LRI Research Lab", nameAr: "مخبر البحث في الإعلام الآلي", type: "LAB" as const },
+    { facultyId: facTec.id, code: "RECTORATE-CENTRAL", name: "Rectorat & Vice-Rectorat UBMA", nameEn: "UBMA Rectorate", nameAr: "رئاسة جامعة باجي مختار", type: "RECTORATE" as const },
+  ];
+
+  for (const eu of extraUnitsData) {
+    const u = await prisma.organizationalUnit.create({ data: eu });
+    unitByCode.set(u.code, u);
+  }
+
+  for (const f of ubmaRef.faculties) {
+    if (f.code === "FAC-TEC") continue;
+    const fac = facultyByCode.get(f.code)!;
+    const u = await prisma.organizationalUnit.create({
+      data: {
+        facultyId: fac.id,
+        code: `DEPT-${f.code.replace("FAC-", "")}`,
+        name: `Département Principal — ${f.name}`,
+        nameEn: `Main Department — ${f.nameEn}`,
+        nameAr: `القسم الرئيسي — ${f.nameAr}`,
+        type: "DEPARTMENT",
+      },
+    });
+    unitByCode.set(u.code, u);
+  }
+
+  // 3. System Settings (R13 v2.0 defaults)
+  await prisma.systemSettings.create({
+    data: {
+      id: 1,
+      priorityOrder: ["REGULAR_CLASS", "EXAM", "DEFENSE", "EVENT", "MEETING", "EXTERNAL_RENTAL"],
+      examPriorityOrder: ["EXAM", "REGULAR_CLASS", "DEFENSE", "EVENT", "MEETING", "EXTERNAL_RENTAL"],
+      autoApproveUsageTypes: [],
+      openingHour: "07:30",
+      closingHour: "18:30",
+      closedDays: [5, 6],
+      enforceOpeningHours: true,
+      minLeadHours: 24,
+      maxLeadDays: 90,
+      reminderHours: 48,
+      slaUrgentHours: 24,
+      slaImportantHours: 72,
+      slaNormalHours: 168,
+      underusedThresholdPercent: 30,
+      demoClockOffsetHours: 0,
+      webhookUrl: "http://127.0.0.1:3000/api/v1/openapi.json",
+    },
+  });
+
+  // 4. Users (11 Distinct R13 v2.0 Demo Accounts, password: Patrex2026!)
+  const pwdHash = await bcrypt.hash("Patrex2026!", 10);
 
   const [
-    studentUser,
-    teacherUser,
-    teacherMecaUser,
-    teacherMathUser,
-    atsUser,
-    atsMecaUser,
-    atsBUser,
-    deptHeadUser,
-    deptMecaHeadUser,
-    deptMathHeadUser,
-    facultyUser,
-    facultyBUser,
-    rectorateUser,
-    labDirectorUser,
+    uRectorate,
+    uFaculty,
+    uRoomMgr,
+    uMaintMgr,
+    uMaintAgent,
+    uDeptInfo,
+    uDeptMeca,
+    uLabDir,
+    uTeacher1,
+    uTeacher2,
+    uStudent,
   ] = await Promise.all([
     prisma.user.create({
       data: {
-        email: "student@patrex.local",
-        passwordHash: pwHash,
-        fullName: "Yacine Benali",
-        fullNameAr: "ياسين بن علي",
-        role: "STUDENT",
-        unitId: unitInfo.id,
-      },
-    }),
-    prisma.user.create({
-      data: {
-        email: "teacher@patrex.local",
-        passwordHash: pwHash,
-        fullName: "Dr. Samira Khelifi",
-        fullNameAr: "د. سميرة خليفي",
-        role: "TEACHER",
-        unitId: unitInfo.id,
-      },
-    }),
-    prisma.user.create({
-      data: {
-        email: "teacher.meca@patrex.local",
-        passwordHash: pwHash,
-        fullName: "Dr. Karim Boudiaf",
-        fullNameAr: "د. كريم بوضياف",
-        role: "TEACHER",
-        unitId: unitMeca.id,
-      },
-    }),
-    prisma.user.create({
-      data: {
-        email: "teacher.math@patrex.local",
-        passwordHash: pwHash,
-        fullName: "Dr. Amine Boubekeur",
-        fullNameAr: "د. أمين بوبكر",
-        role: "TEACHER",
-        unitId: unitMath.id,
-      },
-    }),
-    prisma.user.create({
-      data: {
-        email: "ats@patrex.local",
-        passwordHash: pwHash,
-        fullName: "Nabil Mansouri (ATS Fac. SI)",
-        fullNameAr: "نبيل منصوري",
-        role: "ATS_STAFF",
-        unitId: unitService.id,
-      },
-    }),
-    prisma.user.create({
-      data: {
-        email: "ats.meca@patrex.local",
-        passwordHash: pwHash,
-        fullName: "Rami Toumi (ATS Méca)",
-        fullNameAr: "رامي تومي",
-        role: "ATS_STAFF",
-        unitId: unitMeca.id,
-      },
-    }),
-    prisma.user.create({
-      data: {
-        email: "ats.b@patrex.local",
-        passwordHash: pwHash,
-        fullName: "Tariq Khelifa (ATS Fac. Sciences)",
-        fullNameAr: "طارق خليفة",
-        role: "ATS_STAFF",
-        unitId: unitServiceB.id,
-      },
-    }),
-    prisma.user.create({
-      data: {
-        email: "dept.info@patrex.local",
-        passwordHash: pwHash,
-        fullName: "Pr. Adel Ferhat (Chef Dép. Info)",
-        fullNameAr: "أ.د عادل فرحات",
-        role: "DEPT_HEAD",
-        unitId: unitInfo.id,
-      },
-    }),
-    prisma.user.create({
-      data: {
-        email: "dept.meca@patrex.local",
-        passwordHash: pwHash,
-        fullName: "Pr. Salim Belaid (Chef Dép. Méca)",
-        fullNameAr: "أ.د سليم بلعيد",
-        role: "DEPT_HEAD",
-        unitId: unitMeca.id,
-      },
-    }),
-    prisma.user.create({
-      data: {
-        email: "dept.math@patrex.local",
-        passwordHash: pwHash,
-        fullName: "Pr. Houda Gharbi (Chef Dép. Math)",
-        fullNameAr: "أ.د هدى غربي",
-        role: "DEPT_HEAD",
-        unitId: unitMath.id,
+        email: "rectorate@patrex.local",
+        passwordHash: pwdHash,
+        fullName: "Prof. Mourad Belkacem (Rectorat N3)",
+        fullNameAr: "أ.د. مراد بلقاسم (رئاسة الجامعة)",
+        role: "RECTORATE",
+        unitId: unitByCode.get("RECTORATE-CENTRAL")!.id,
       },
     }),
     prisma.user.create({
       data: {
         email: "faculty@patrex.local",
-        passwordHash: pwHash,
-        fullName: "Pr. Nadia Hamdi (Faculté A — SI)",
-        fullNameAr: "أ.د نادية حمدي",
+        passwordHash: pwdHash,
+        fullName: "Dr. Samira Khelifi (Doyen/SG FAC-TEC N2)",
+        fullNameAr: "د. سميرة خليفي (عميدة كلية التكنولوجيا)",
         role: "FACULTY",
-        unitId: unitFaculty.id,
+        unitId: unitByCode.get("FAC-TEC-ADMIN")!.id,
       },
     }),
     prisma.user.create({
       data: {
-        email: "faculty.b@patrex.local",
-        passwordHash: pwHash,
-        fullName: "Pr. Mourad Mansour (Faculté B — Sciences)",
-        fullNameAr: "أ.د مراد منصور",
-        role: "FACULTY",
-        unitId: unitFacultyB.id,
+        email: "room.mgr@patrex.local",
+        passwordHash: pwdHash,
+        fullName: "Nabil Mansouri (Gestionnaire Salles A3)",
+        fullNameAr: "نبيل منصوري (مسيّر القاعات)",
+        role: "FACULTY_ROOM_MANAGER",
+        unitId: unitByCode.get("SVC-PAT-TEC")!.id,
       },
     }),
     prisma.user.create({
       data: {
-        email: "rectorate@patrex.local",
-        passwordHash: pwHash,
-        fullName: "Pr. Mourad Ziani (Rectorat)",
-        fullNameAr: "أ.د مراد زياني",
-        role: "RECTORATE",
-        unitId: unitRectorate.id,
+        email: "maint.mgr@patrex.local",
+        passwordHash: pwdHash,
+        fullName: "Karim Bouzid (Resp. Maintenance A3)",
+        fullNameAr: "كريم بوزيد (مسؤول الصيانة)",
+        role: "MAINTENANCE_MANAGER",
+        unitId: unitByCode.get("SVC-PAT-TEC")!.id,
+      },
+    }),
+    prisma.user.create({
+      data: {
+        email: "maint.agent@patrex.local",
+        passwordHash: pwdHash,
+        fullName: "Yacine Hamidi (Agent Maintenance A3)",
+        fullNameAr: "ياسين حميدي (عون الصيانة)",
+        role: "MAINTENANCE_AGENT",
+        unitId: unitByCode.get("SVC-PAT-TEC")!.id,
+      },
+    }),
+    prisma.user.create({
+      data: {
+        email: "dept.info@patrex.local",
+        passwordHash: pwdHash,
+        fullName: "Dr. Amine Benaissa (Chef Dépt. INFO N1)",
+        fullNameAr: "د. أمين بن عيسى (رئيس قسم الإعلام الآلي)",
+        role: "DEPT_HEAD",
+        unitId: unitByCode.get("DEPT-INFO")!.id,
+      },
+    }),
+    prisma.user.create({
+      data: {
+        email: "dept.meca@patrex.local",
+        passwordHash: pwdHash,
+        fullName: "Dr. Sofiane Benali (Chef Dépt. MECA N1)",
+        fullNameAr: "د. سفيان بن علي (رئيس قسم الميكانيك)",
+        role: "DEPT_HEAD",
+        unitId: unitByCode.get("DEPT-MECA")!.id,
       },
     }),
     prisma.user.create({
       data: {
         email: "lab.dir@patrex.local",
-        passwordHash: pwHash,
-        fullName: "Dr. Leila Bouzid (Dir. Labo IA)",
-        fullNameAr: "د. ليلى بوزيد",
+        passwordHash: pwdHash,
+        fullName: "Prof. Nadia Zerrouki (Dir. Labo LRI N4)",
+        fullNameAr: "أ.د. نادية زروقي (مديرة المخبر)",
         role: "LAB_DIRECTOR",
-        unitId: unitLabIa.id,
+        unitId: unitByCode.get("LRI-INFO")!.id,
+      },
+    }),
+    prisma.user.create({
+      data: {
+        email: "teacher@patrex.local",
+        passwordHash: pwdHash,
+        fullName: "M. Adel Rahmani (Enseignant INFO A2)",
+        fullNameAr: "أ. عادل رحماني (أستاذ)",
+        role: "TEACHER",
+        unitId: unitByCode.get("DEPT-INFO")!.id,
+      },
+    }),
+    prisma.user.create({
+      data: {
+        email: "teacher2@patrex.local",
+        passwordHash: pwdHash,
+        fullName: "Mme. Houda Merabet (Enseignante MECA A2)",
+        fullNameAr: "أ. هدى مرابط (أستاذة)",
+        role: "TEACHER",
+        unitId: unitByCode.get("DEPT-MECA")!.id,
+      },
+    }),
+    prisma.user.create({
+      data: {
+        email: "student@patrex.local",
+        passwordHash: pwdHash,
+        fullName: "Meriem Ziane (Étudiante A1)",
+        fullNameAr: "مريم زيان (طالبة)",
+        role: "STUDENT",
+        unitId: unitByCode.get("DEPT-INFO")!.id,
       },
     }),
   ]);
 
-  // Keep reference to heads to avoid unused variable lint if needed
-  void deptMecaHeadUser;
-  void deptMathHeadUser;
-  void facultyBUser;
-  void atsBUser;
-
-  // 4. System Settings & API Clients (R2 & R6)
-  // Policy: No automatic approval on creation (autoApproveUsageTypes is empty; all requests start as REQUESTED)
-  await prisma.systemSettings.create({
-    data: {
-      id: 1,
-      priorityOrder: ["REGULAR_CLASS", "EXAM", "EVENT", "MEETING", "FREE_USE", "EXTERNAL_RENTAL"],
-      autoApproveUsageTypes: [],
-      openingHour: "07:30",
-      closingHour: "21:00",
-      enforceOpeningHours: true,
-      underusedThresholdPercent: 30,
-      updatedById: rectorateUser.id,
-    },
-  });
-
-  // Hourly tariff rates by room type (SPORTS_SPACE intentionally missing tariff to surface explicit missing-tariff handling)
-  await prisma.roomTypeTariff.createMany({
-    data: [
-      { roomType: "AMPHITHEATER", hourlyRateDzd: 6500 },
-      { roomType: "VIDEOCONFERENCE", hourlyRateDzd: 4500 },
-      { roomType: "TEACHING_LAB", hourlyRateDzd: 3500 },
-      { roomType: "MEETING_ROOM", hourlyRateDzd: 3000 },
-      { roomType: "TD_TP", hourlyRateDzd: 1800 },
-      { roomType: "SPORTS_SPACE", hourlyRateDzd: null },
-    ],
-  });
-
-  await Promise.all([
-    prisma.apiClient.create({
-      data: {
-        name: "R2 — Système Emploi du Temps",
-        systemCode: "R2",
-        keyHash: hashApiKey("patrex-r2-timetable-dev-key-2026"),
-        keyPrefix: "patrex-r2",
-        defaultUserId: teacherUser.id,
-      },
-    }),
-    prisma.apiClient.create({
-      data: {
-        name: "R6 — Gestion Événements Scientifiques",
-        systemCode: "R6",
-        keyHash: hashApiKey("patrex-r6-events-dev-key-2026"),
-        keyPrefix: "patrex-r6",
-        defaultUserId: teacherMathUser.id,
-      },
-    }),
-  ]);
-
-  // 5. Buildings -> Blocks -> Floors
-  const buildingsData = [
-    {
-      facultyId: faculty.id,
-      code: "BAT-A",
-      name: "Bâtiment A — Sciences & Amphis",
-      nameEn: "Building A — Sciences & Lecture Halls",
-      nameAr: "المبنى أ — العلوم والمدرجات",
-      constructionYear: 2004,
-      totalAreaSqm: 4200,
-    },
-    {
-      facultyId: faculty.id,
-      code: "BAT-B",
-      name: "Bâtiment B — Informatique & Labos",
-      nameEn: "Building B — Computer Science & Labs",
-      nameAr: "المبنى ب — الإعلام الآلي والمخابر",
-      constructionYear: 2012,
-      totalAreaSqm: 3600,
-    },
-    {
-      facultyId: faculty.id,
-      code: "BAT-C",
-      name: "Bâtiment C — Conférences & Sport",
-      nameEn: "Building C — Conferences & Sports",
-      nameAr: "المبنى ج — المحاضرات والرياضة",
-      constructionYear: 2018,
-      totalAreaSqm: 2900,
-    },
-    {
-      facultyId: facultyB.id,
-      code: "BAT-D",
-      name: "Bâtiment D — Mathématiques & Physique",
-      nameEn: "Building D — Mathematics & Physics",
-      nameAr: "المبنى د — الرياضيات والفيزياء",
-      constructionYear: 2015,
-      totalAreaSqm: 3100,
-    },
+  // 5. Tariffs
+  const tariffs: Array<{ roomType: RoomType; hourlyRateDzd: number }> = [
+    { roomType: "AMPHITHEATER", hourlyRateDzd: 14000 },
+    { roomType: "TD_TP", hourlyRateDzd: 4500 },
+    { roomType: "TEACHING_LAB", hourlyRateDzd: 6500 },
+    { roomType: "MEETING_ROOM", hourlyRateDzd: 5500 },
+    { roomType: "VIDEOCONFERENCE", hourlyRateDzd: 9000 },
+    { roomType: "SPORTS_SPACE", hourlyRateDzd: 7000 },
   ];
+  for (const tf of tariffs) {
+    await prisma.roomTypeTariff.create({ data: tf });
+  }
 
-  const buildings: Array<{ id: string; facultyId: string; code: string; floors: Array<{ id: string; blockId: string; levelNumber: number }> }> = [];
-
-  for (const bd of buildingsData) {
-    const b = await prisma.building.create({
+  // Helper to create Building + Sun-Thu 07:30-18:30 Opening Schedule + Block + Floor
+  async function createBuildingWithStructure(params: {
+    facultyId: string | null;
+    ownerScope: OwnerScope;
+    code: string;
+    name: string;
+    nameEn: string;
+    nameAr: string;
+    year: number;
+    area: number;
+    condition: RoomCondition;
+  }) {
+    const bld = await prisma.building.create({
       data: {
-        ...bd,
+        facultyId: params.facultyId,
+        ownerScope: params.ownerScope,
+        code: params.code,
+        name: params.name,
+        nameEn: params.nameEn,
+        nameAr: params.nameAr,
         address: "Campus Sidi Amar, Annaba",
+        constructionYear: params.year,
+        totalAreaSqm: params.area,
+        condition: params.condition,
       },
     });
+
+    for (let dow = 0; dow <= 6; dow++) {
+      await prisma.buildingOpeningSchedule.create({
+        data: {
+          buildingId: bld.id,
+          dayOfWeek: dow,
+          openTime: "07:30",
+          closeTime: "18:30",
+          isClosed: dow === 5 || dow === 6,
+        },
+      });
+    }
+
     const blk = await prisma.block.create({
-      data: {
-        buildingId: b.id,
-        code: `${bd.code}-BLK1`,
-        name: "Bloc Principal",
-      },
+      data: { buildingId: bld.id, code: "B1", name: "Bloc Central" },
     });
     const fl0 = await prisma.floor.create({
       data: { blockId: blk.id, levelNumber: 0, label: "RDC" },
@@ -495,614 +377,1105 @@ export async function runSeed() {
     const fl1 = await prisma.floor.create({
       data: { blockId: blk.id, levelNumber: 1, label: "1er Étage" },
     });
-    const fl2 = await prisma.floor.create({
-      data: { blockId: blk.id, levelNumber: 2, label: "2ème Étage" },
-    });
-    buildings.push({
-      id: b.id,
-      facultyId: b.facultyId,
-      code: b.code,
-      floors: [fl0, fl1, fl2],
-    });
+    return { bld, blk, fl0, fl1 };
   }
 
-  // 6. Seed 44 Rooms across Faculty A & Faculty B (including unallocated rooms & 2 in maintenance)
-  interface RoomBlueprint {
+  // 6. Central Rectorate Building (2 Central Rooms) + 3 Buildings for FAC-TEC (42 Rooms) + 7 Faculty Sample Rooms
+  const centralBld = await createBuildingWithStructure({
+    facultyId: null,
+    ownerScope: "RECTORATE",
+    code: "BAT-RECTORAT",
+    name: "Bâtiment Central Rectorat",
+    nameEn: "Central Rectorate Building",
+    nameAr: "المبنى المركزي لرئاسة الجامعة",
+    year: 1998,
+    area: 2600,
+    condition: "GOOD",
+  });
+
+  const tecBldInfo = await createBuildingWithStructure({
+    facultyId: facTec.id,
+    ownerScope: "FACULTY",
+    code: "TEC-INFO",
+    name: "Pôle Informatique & Télécoms (FAC-TEC)",
+    nameEn: "CS & Telecom Wing (FAC-TEC)",
+    nameAr: "قطب الإعلام الآلي والاتصالات",
+    year: 2012,
+    area: 3400,
+    condition: "GOOD",
+  });
+
+  const tecBldMeca = await createBuildingWithStructure({
+    facultyId: facTec.id,
+    ownerScope: "FACULTY",
+    code: "TEC-MECA",
+    name: "Bloc Génie Mécanique & Électrique",
+    nameEn: "Mechanical & Electrical Block",
+    nameAr: "مجمع الهندسة الميكانيكية والكهربائية",
+    year: 2004,
+    area: 4100,
+    condition: "FAIR",
+  });
+
+  const tecBldAmphi = await createBuildingWithStructure({
+    facultyId: facTec.id,
+    ownerScope: "FACULTY",
+    code: "TEC-AMPHI",
+    name: "Espace Amphithéâtres & Visio FAC-TEC",
+    nameEn: "FAC-TEC Amphitheaters & Visio",
+    nameAr: "فضاء المدرجات والمحاضرات عن بعد",
+    year: 2016,
+    area: 2900,
+    condition: "EXCELLENT",
+  });
+
+  const allRooms: Array<{
+    id: string;
     code: string;
     name: string;
-    nameEn: string;
-    nameAr: string;
     type: RoomType;
-    bIdx: number;
-    fIdx: number;
-    normalCap: number;
-    maxCap: number;
-    facilities: string[];
-    wheelchair: boolean;
-    freeUse: boolean;
-    unitId: string | null;
-    staffId: string;
+    ownerScope: OwnerScope;
+    facultyId: string | null;
+    responsibleUnitId: string | null;
     status: RoomStatus;
-    condition: RoomCondition | null;
-    areaSqm: number;
-    year: number | null;
-    value: number | null;
+    normalCapacity: number;
+    maxCapacity: number;
+    examCapacity: number;
+  }> = [];
+
+  async function addRoom(spec: {
+    code: string;
+    name: string;
+    nameEn?: string;
+    nameAr?: string;
+    type: RoomType;
+    ownerScope: OwnerScope;
+    facultyId: string | null;
+    buildingId: string;
+    blockId: string;
+    floorId: string;
+    normalCapacity: number;
+    maxCapacity: number;
+    responsibleUnitId: string | null;
+    responsibleStaffId?: string | null;
+    facilities: string[];
+    wheelchairAccess?: boolean;
+    status?: RoomStatus;
+    condition?: RoomCondition;
+    year?: number;
+    area?: number;
     externalRentEligible?: boolean;
-  }
-
-  const blueprints: RoomBlueprint[] = [
-    // Building A (14 rooms)
-    { code: "AMPHI-A", name: "Amphithéâtre Ibn Khaldoun", nameEn: "Ibn Khaldoun Amphitheater", nameAr: "مدرج ابن خلدون", type: "AMPHITHEATER", bIdx: 0, fIdx: 0, normalCap: 180, maxCap: 220, facilities: ["projector", "sound_system", "ac", "wifi"], wheelchair: true, freeUse: false, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 320, year: 2004, value: 45000000, externalRentEligible: true },
-    { code: "AMPHI-B", name: "Amphithéâtre Al-Khawarizmi", nameEn: "Al-Khawarizmi Amphitheater", nameAr: "مدرج الخوارزمي", type: "AMPHITHEATER", bIdx: 0, fIdx: 0, normalCap: 140, maxCap: 170, facilities: ["projector", "sound_system", "ac", "wifi"], wheelchair: true, freeUse: false, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 260, year: 2004, value: 38000000, externalRentEligible: true },
-    { code: "AMPHI-C", name: "Amphithéâtre Mécanique", nameEn: "Mechanics Amphitheater", nameAr: "مدرج الميكانيك", type: "AMPHITHEATER", bIdx: 0, fIdx: 0, normalCap: 120, maxCap: 150, facilities: ["projector", "sound_system", "wifi"], wheelchair: true, freeUse: false, unitId: unitMeca.id, staffId: atsMecaUser.id, status: "AVAILABLE", condition: "FAIR", areaSqm: 240, year: 2004, value: 32000000 },
-    { code: "A1-101", name: "Salle TD A1-101", nameEn: "TD Room A1-101", nameAr: "قاعة الأعمال الموجهة A1-101", type: "TD_TP", bIdx: 0, fIdx: 1, normalCap: 40, maxCap: 48, facilities: ["projector", "whiteboard", "ac", "wifi"], wheelchair: true, freeUse: true, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 68, year: 2004, value: 8500000 },
-    { code: "A1-102", name: "Salle TD A1-102", nameEn: "TD Room A1-102", nameAr: "قاعة الأعمال الموجهة A1-102", type: "TD_TP", bIdx: 0, fIdx: 1, normalCap: 40, maxCap: 46, facilities: ["projector", "whiteboard", "ac", "wifi"], wheelchair: true, freeUse: true, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 66, year: 2004, value: 8200000 },
-    { code: "A1-103", name: "Salle TD A1-103", nameEn: "TD Room A1-103", nameAr: "قاعة الأعمال الموجهة A1-103", type: "TD_TP", bIdx: 0, fIdx: 1, normalCap: 42, maxCap: 50, facilities: ["projector", "whiteboard", "wifi"], wheelchair: false, freeUse: true, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 70, year: 2004, value: 8600000 },
-    { code: "A1-104", name: "Salle TD A1-104", nameEn: "TD Room A1-104", nameAr: "قاعة الأعمال الموجهة A1-104", type: "TD_TP", bIdx: 0, fIdx: 1, normalCap: 40, maxCap: 45, facilities: ["projector", "whiteboard", "ac", "wifi"], wheelchair: true, freeUse: true, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 65, year: 2019, value: 9100000 },
-    { code: "A1-105", name: "Salle TD A1-105", nameEn: "TD Room A1-105", nameAr: "قاعة الأعمال الموجهة A1-105", type: "TD_TP", bIdx: 0, fIdx: 1, normalCap: 32, maxCap: 38, facilities: ["whiteboard", "wifi"], wheelchair: false, freeUse: true, unitId: unitMeca.id, staffId: atsMecaUser.id, status: "AVAILABLE", condition: "FAIR", areaSqm: 54, year: null, value: 6800000 },
-    { code: "A2-201", name: "Salle TD A2-201", nameEn: "TD Room A2-201", nameAr: "قاعة الأعمال الموجهة A2-201", type: "TD_TP", bIdx: 0, fIdx: 2, normalCap: 40, maxCap: 48, facilities: ["projector", "whiteboard", "wifi"], wheelchair: false, freeUse: true, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 68, year: 2004, value: 8400000 },
-    { code: "A2-202", name: "Salle TD A2-202", nameEn: "TD Room A2-202", nameAr: "قاعة الأعمال الموجهة A2-202", type: "TD_TP", bIdx: 0, fIdx: 2, normalCap: 35, maxCap: 40, facilities: ["projector", "whiteboard", "wifi"], wheelchair: false, freeUse: true, unitId: unitMeca.id, staffId: atsMecaUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 60, year: 2004, value: 7500000 },
-    { code: "A2-203", name: "Salle TD A2-203", nameEn: "TD Room A2-203", nameAr: "قاعة الأعمال الموجهة A2-203", type: "TD_TP", bIdx: 0, fIdx: 2, normalCap: 30, maxCap: 36, facilities: ["whiteboard", "ac", "wifi"], wheelchair: false, freeUse: true, unitId: unitMeca.id, staffId: atsMecaUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 52, year: 2004, value: 6900000 },
-    { code: "A2-204", name: "Salle TD A2-204", nameEn: "TD Room A2-204", nameAr: "قاعة الأعمال الموجهة A2-204", type: "TD_TP", bIdx: 0, fIdx: 2, normalCap: 45, maxCap: 55, facilities: ["projector", "whiteboard", "ac", "wifi"], wheelchair: false, freeUse: false, unitId: unitMeca.id, staffId: atsMecaUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 74, year: 2004, value: 9200000 },
-    { code: "A2-205", name: "Salle Réunion Dép. Info", nameEn: "CS Dept Meeting Room", nameAr: "قاعة اجتماعات قسم الإعلام الآلي", type: "MEETING_ROOM", bIdx: 0, fIdx: 2, normalCap: 18, maxCap: 24, facilities: ["projector", "whiteboard", "ac", "wifi"], wheelchair: false, freeUse: false, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 42, year: 2020, value: 6200000 },
-    { code: "A2-206", name: "Salle Réunion Dép. Méca", nameEn: "Mech Dept Meeting Room", nameAr: "قاعة اجتماعات قسم الميكانيك", type: "MEETING_ROOM", bIdx: 0, fIdx: 2, normalCap: 16, maxCap: 20, facilities: ["projector", "whiteboard", "wifi"], wheelchair: false, freeUse: false, unitId: unitMeca.id, staffId: atsMecaUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 38, year: 2010, value: 5400000 },
-
-    // Building B (14 rooms — includes 1 room in MAINTENANCE: B2-104)
-    { code: "B1-101", name: "Salle TP Réseaux", nameEn: "Networks Lab B1-101", nameAr: "مخبر الشبكات B1-101", type: "TEACHING_LAB", bIdx: 1, fIdx: 0, normalCap: 26, maxCap: 30, facilities: ["projector", "computers", "ac", "wifi"], wheelchair: true, freeUse: false, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 72, year: 2012, value: 14000000 },
-    { code: "B1-102", name: "Salle TP Systèmes", nameEn: "Systems Lab B1-102", nameAr: "مخبر الأنظمة B1-102", type: "TEACHING_LAB", bIdx: 1, fIdx: 0, normalCap: 26, maxCap: 30, facilities: ["projector", "computers", "ac", "wifi"], wheelchair: true, freeUse: false, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 72, year: 2012, value: 13500000 },
-    { code: "B1-103", name: "Salle TP Génie Logiciel", nameEn: "Software Eng Lab B1-103", nameAr: "مخبر هندسة البرمجيات B1-103", type: "TEACHING_LAB", bIdx: 1, fIdx: 0, normalCap: 30, maxCap: 34, facilities: ["projector", "computers", "whiteboard", "wifi"], wheelchair: true, freeUse: true, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 76, year: 2012, value: 14500000 },
-    { code: "B1-104", name: "Salle TP Bases de Données", nameEn: "Databases Lab B1-104", nameAr: "مخبر قواعد البيانات B1-104", type: "TEACHING_LAB", bIdx: 1, fIdx: 0, normalCap: 24, maxCap: 28, facilities: ["projector", "computers", "wifi"], wheelchair: true, freeUse: false, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 68, year: 2012, value: 12800000 },
-    { code: "B1-201", name: "Salle TD Multimédia", nameEn: "Multimedia TD Room B1-201", nameAr: "قاعة الوسائط المتعددة B1-201", type: "TD_TP", bIdx: 1, fIdx: 1, normalCap: 42, maxCap: 50, facilities: ["projector", "whiteboard", "ac", "sound_system", "wifi"], wheelchair: true, freeUse: true, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 78, year: 2015, value: 11200000 },
-    { code: "B1-202", name: "Salle TD Algorithmique", nameEn: "Algorithms TD Room B1-202", nameAr: "قاعة الخوارزميات B1-202", type: "TD_TP", bIdx: 1, fIdx: 1, normalCap: 40, maxCap: 46, facilities: ["projector", "whiteboard", "ac", "wifi"], wheelchair: true, freeUse: true, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 72, year: 2012, value: 9800000 },
-    { code: "B1-203", name: "Salle TD Compilation", nameEn: "Compilers TD Room B1-203", nameAr: "قاعة المترجمات B1-203", type: "TD_TP", bIdx: 1, fIdx: 1, normalCap: 35, maxCap: 40, facilities: ["projector", "whiteboard", "wifi"], wheelchair: false, freeUse: true, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 64, year: 2012, value: 8700000 },
-    { code: "B1-204", name: "Salle Projet & IA B1-204", nameEn: "Project & AI Room B1-204", nameAr: "قاعة المشاريع والذكاء الاصطناعي B1-204", type: "TEACHING_LAB", bIdx: 1, fIdx: 1, normalCap: 20, maxCap: 24, facilities: ["projector", "computers", "ac", "lab_benches", "wifi"], wheelchair: true, freeUse: false, unitId: null, staffId: atsUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 64, year: 2021, value: 18500000 },
-    { code: "B2-101", name: "Labo Recherche IA 2", nameEn: "AI Research Lab 2", nameAr: "مخبر أبحاث الذكاء الاصطناعي 2", type: "TEACHING_LAB", bIdx: 1, fIdx: 2, normalCap: 18, maxCap: 22, facilities: ["projector", "computers", "ac", "wifi"], wheelchair: false, freeUse: false, unitId: unitLabIa.id, staffId: labDirectorUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 58, year: 2021, value: 16200000 },
-    { code: "B2-102", name: "Labo Mécanique des Fluides", nameEn: "Fluid Mechanics Lab", nameAr: "مخبر ميكانيك الموائع", type: "TEACHING_LAB", bIdx: 1, fIdx: 2, normalCap: 24, maxCap: 28, facilities: ["lab_benches", "whiteboard", "wifi"], wheelchair: false, freeUse: false, unitId: unitMeca.id, staffId: atsMecaUser.id, status: "AVAILABLE", condition: "FAIR", areaSqm: 80, year: 2012, value: 15000000 },
-    { code: "B2-103", name: "Labo Électronique & Capteurs", nameEn: "Electronics & Sensors Lab", nameAr: "مخبر الإلكترونيك والحساسات", type: "TEACHING_LAB", bIdx: 1, fIdx: 2, normalCap: 22, maxCap: 26, facilities: ["lab_benches", "projector", "whiteboard", "wifi"], wheelchair: false, freeUse: false, unitId: unitMeca.id, staffId: atsMecaUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 70, year: 2014, value: 13900000 },
-    { code: "B2-104", name: "Salle TP Cloud & HPC (Travaux)", nameEn: "Cloud & HPC Lab (Maintenance)", nameAr: "مخبر الحوسبة السحابية (صيانة)", type: "TEACHING_LAB", bIdx: 1, fIdx: 2, normalCap: 28, maxCap: 32, facilities: ["projector", "computers", "ac", "wifi"], wheelchair: false, freeUse: false, unitId: unitInfo.id, staffId: atsUser.id, status: "MAINTENANCE", condition: "POOR", areaSqm: 74, year: 2012, value: 12000000 },
-    { code: "B2-105", name: "Salle Visio Labo IA", nameEn: "AI Lab Videoconf Room", nameAr: "قاعة المحاضرات المرئية لمخبر الذكاء", type: "VIDEOCONFERENCE", bIdx: 1, fIdx: 2, normalCap: 24, maxCap: 30, facilities: ["projector", "videoconf", "sound_system", "ac", "wifi"], wheelchair: false, freeUse: false, unitId: unitLabIa.id, staffId: labDirectorUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 56, year: 2022, value: 15800000 },
-    { code: "B2-106", name: "Salle Co-Working Étudiants", nameEn: "Student Co-Working Room", nameAr: "فضاء العمل التشاركي للطلبة", type: "TD_TP", bIdx: 1, fIdx: 2, normalCap: 36, maxCap: 44, facilities: ["projector", "whiteboard", "ac", "wifi"], wheelchair: false, freeUse: true, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 72, year: 2020, value: 9900000 },
-
-    // Building C (12 rooms — includes 1 room in MAINTENANCE: C1-102, and unallocated faculty pool rooms)
-    { code: "C0-AUD", name: "Grand Auditorium Conférences", nameEn: "Main Conference Auditorium", nameAr: "قاعة المحاضرات الكبرى", type: "AMPHITHEATER", bIdx: 2, fIdx: 0, normalCap: 250, maxCap: 300, facilities: ["projector", "sound_system", "videoconf", "ac", "wifi"], wheelchair: true, freeUse: false, unitId: null, staffId: atsUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 410, year: 2018, value: 65000000, externalRentEligible: true },
-    { code: "C0-VISIO1", name: "Salle Visioconférence Centrale", nameEn: "Central Videoconference Room", nameAr: "قاعة التحاضر عن بعد المركزية", type: "VIDEOCONFERENCE", bIdx: 2, fIdx: 0, normalCap: 45, maxCap: 55, facilities: ["projector", "videoconf", "sound_system", "ac", "wifi"], wheelchair: true, freeUse: false, unitId: null, staffId: atsUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 92, year: 2018, value: 21000000, externalRentEligible: true },
-    { code: "C0-VISIO2", name: "Salle Visioconférence Bilingue", nameEn: "Bilingual Videoconference Room", nameAr: "قاعة التحاضر عن بعد الثنائية", type: "VIDEOCONFERENCE", bIdx: 2, fIdx: 0, normalCap: 30, maxCap: 36, facilities: ["projector", "videoconf", "sound_system", "ac", "wifi"], wheelchair: true, freeUse: false, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 68, year: 2018, value: 16500000 },
-    { code: "C0-SPORT1", name: "Gymnase Polyvalent", nameEn: "Multi-Sport Hall", nameAr: "القاعة الرياضية متعددة التخصصات", type: "SPORTS_SPACE", bIdx: 2, fIdx: 0, normalCap: 80, maxCap: 120, facilities: ["sound_system", "wifi"], wheelchair: true, freeUse: true, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 620, year: 2018, value: 52000000, externalRentEligible: true },
-    { code: "C0-SPORT2", name: "Salle Arts Martiaux & Fitness", nameEn: "Fitness & Martial Arts Studio", nameAr: "قاعة اللياقة والفنون القتالية", type: "SPORTS_SPACE", bIdx: 2, fIdx: 0, normalCap: 35, maxCap: 45, facilities: ["sound_system", "ac", "wifi"], wheelchair: true, freeUse: true, unitId: unitMeca.id, staffId: atsMecaUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 190, year: 2019, value: 19000000 },
-    { code: "C1-101", name: "Salle Séminaires C1-101", nameEn: "Seminar Room C1-101", nameAr: "قاعة الندوات C1-101", type: "TD_TP", bIdx: 2, fIdx: 1, normalCap: 40, maxCap: 50, facilities: ["projector", "whiteboard", "ac", "wifi"], wheelchair: true, freeUse: true, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 76, year: 2018, value: 10500000, externalRentEligible: true },
-    { code: "C1-102", name: "Salle Séminaires C1-102 (Clim)", nameEn: "Seminar Room C1-102 (HVAC)", nameAr: "قاعة الندوات C1-102 (صيانة)", type: "TD_TP", bIdx: 2, fIdx: 1, normalCap: 40, maxCap: 48, facilities: ["projector", "whiteboard", "ac", "wifi"], wheelchair: true, freeUse: false, unitId: unitMeca.id, staffId: atsUser.id, status: "MAINTENANCE", condition: "FAIR", areaSqm: 74, year: 2018, value: 9800000, externalRentEligible: true },
-    { code: "C1-103", name: "Salle Soutenances Master", nameEn: "Master Defense Room", nameAr: "قاعة مناقشة مذكرات الماستر", type: "MEETING_ROOM", bIdx: 2, fIdx: 1, normalCap: 25, maxCap: 32, facilities: ["projector", "whiteboard", "ac", "sound_system", "wifi"], wheelchair: true, freeUse: false, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 58, year: 2018, value: 9200000 },
-    { code: "C1-104", name: "Salle Soutenances Doctorat", nameEn: "PhD Defense Room", nameAr: "قاعة مناقشة أطروحات الدكتوراه", type: "MEETING_ROOM", bIdx: 2, fIdx: 1, normalCap: 35, maxCap: 44, facilities: ["projector", "videoconf", "sound_system", "ac", "wifi"], wheelchair: true, freeUse: false, unitId: null, staffId: atsUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 78, year: 2018, value: 14500000 },
-    { code: "C1-201", name: "Salle Réunion Conseil Faculté", nameEn: "Faculty Council Meeting Room", nameAr: "قاعة اجتماعات مجلس الكلية", type: "MEETING_ROOM", bIdx: 2, fIdx: 2, normalCap: 30, maxCap: 38, facilities: ["projector", "videoconf", "ac", "whiteboard", "wifi"], wheelchair: false, freeUse: false, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 72, year: 2018, value: 13000000 },
-    { code: "C1-202", name: "Salle Commission Pédagogique", nameEn: "Pedagogical Committee Room", nameAr: "قاعة اللجنة البيداغوجية", type: "MEETING_ROOM", bIdx: 2, fIdx: 2, normalCap: 20, maxCap: 26, facilities: ["projector", "whiteboard", "ac", "wifi"], wheelchair: false, freeUse: false, unitId: null, staffId: atsUser.id, status: "AVAILABLE", condition: null, areaSqm: 48, year: 2018, value: null },
-    { code: "C1-203", name: "Espace Incubateur & Clubs", nameEn: "Campus Incubator & Clubs Space", nameAr: "فضاء الحاضنة والنوادي العلمية", type: "MEETING_ROOM", bIdx: 2, fIdx: 2, normalCap: 40, maxCap: 50, facilities: ["projector", "whiteboard", "ac", "wifi"], wheelchair: false, freeUse: true, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 85, year: 2022, value: 12500000 },
-
-    // Building D (Faculty B — Sciences: 4 rooms)
-    { code: "D1-101", name: "Salle TD Mathématiques D1-101", nameEn: "Math TD Room D1-101", nameAr: "قاعة الرياضيات D1-101", type: "TD_TP", bIdx: 3, fIdx: 1, normalCap: 40, maxCap: 48, facilities: ["projector", "whiteboard", "ac", "wifi"], wheelchair: true, freeUse: true, unitId: unitMath.id, staffId: atsBUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 68, year: 2015, value: 9400000 },
-    { code: "D1-102", name: "Salle Réunion Dép. Math", nameEn: "Math Dept Meeting Room D1-102", nameAr: "قاعة اجتماعات قسم الرياضيات D1-102", type: "MEETING_ROOM", bIdx: 3, fIdx: 1, normalCap: 20, maxCap: 25, facilities: ["projector", "whiteboard", "wifi"], wheelchair: true, freeUse: false, unitId: unitMath.id, staffId: atsBUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 44, year: 2015, value: 6500000 },
-    { code: "D1-103", name: "Labo Physique Optique D1-103", nameEn: "Optics Physics Lab D1-103", nameAr: "مخبر الفيزياء البصرية D1-103", type: "TEACHING_LAB", bIdx: 3, fIdx: 1, normalCap: 24, maxCap: 28, facilities: ["lab_benches", "projector", "whiteboard", "wifi"], wheelchair: false, freeUse: false, unitId: unitPhys.id, staffId: atsBUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 70, year: 2015, value: 13200000 },
-    { code: "D2-201", name: "Amphi Sciences D2-201", nameEn: "Sciences Lecture Hall D2-201", nameAr: "مدرج العلوم D2-201", type: "AMPHITHEATER", bIdx: 3, fIdx: 2, normalCap: 150, maxCap: 180, facilities: ["projector", "sound_system", "ac", "wifi"], wheelchair: true, freeUse: false, unitId: null, staffId: atsBUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 280, year: 2015, value: 36000000, externalRentEligible: true },
-  ];
-
-  if (blueprints.length !== 44) {
-    throw new Error(`Expected 44 rooms, got ${blueprints.length}`);
-  }
-
-  const rooms = [];
-  for (const bp of blueprints) {
-    const b = buildings[bp.bIdx];
-    const fl = b.floors[bp.fIdx];
-    const room = await prisma.room.create({
+    hourlyRateDzd?: number | null;
+  }) {
+    const r = await prisma.room.create({
       data: {
-        code: bp.code,
-        name: bp.name,
-        nameEn: bp.nameEn,
-        nameAr: bp.nameAr,
-        type: bp.type,
-        facultyId: b.facultyId,
-        buildingId: b.id,
-        blockId: fl.blockId,
-        floorId: fl.id,
-        normalCapacity: bp.normalCap,
-        maxCapacity: bp.maxCap,
-        facilities: bp.facilities,
-        wheelchairAccess: bp.wheelchair,
-        freeUseEligible: bp.freeUse,
-        responsibleUnitId: bp.unitId,
-        responsibleStaffId: bp.staffId,
-        status: bp.status,
-        areaSqm: bp.areaSqm,
-        constructionYear: bp.year,
-        condition: bp.condition,
-        estimatedValue: bp.value,
-        externalRentEligible: bp.externalRentEligible ?? false,
+        code: spec.code,
+        name: spec.name,
+        nameEn: spec.nameEn || spec.name,
+        nameAr: spec.nameAr || spec.name,
+        type: spec.type,
+        ownerScope: spec.ownerScope,
+        facultyId: spec.facultyId,
+        buildingId: spec.buildingId,
+        blockId: spec.blockId,
+        floorId: spec.floorId,
+        normalCapacity: spec.normalCapacity,
+        maxCapacity: spec.maxCapacity,
+        examCapacity: examCap(spec.normalCapacity),
+        facilities: spec.facilities,
+        wheelchairAccess: spec.wheelchairAccess ?? true,
+        freeUseEligible: spec.type === "SPORTS_SPACE" || spec.type === "TD_TP",
+        responsibleUnitId: spec.responsibleUnitId,
+        responsibleStaffId: spec.responsibleStaffId ?? uRoomMgr.id,
+        status: spec.status ?? "AVAILABLE",
+        areaSqm: spec.area ?? 75,
+        constructionYear: spec.year ?? 2012,
+        condition: spec.condition ?? "GOOD",
+        estimatedValue: 8500000,
+        externalRentEligible: spec.externalRentEligible ?? true,
+        hourlyRateDzd: spec.hourlyRateDzd ?? null,
       },
     });
-    rooms.push(room);
-
-    // Seed per-room opening schedule: Sun-Thu 08:00-16:00 default, extended 08:00-18:00 on AMPHI-A / C0-AUD / C0-SPORT1
-    const closeTime = ["AMPHI-A", "C0-AUD", "C0-SPORT1"].includes(bp.code) ? "18:00" : "16:00";
-    await prisma.roomOpeningSchedule.createMany({
-      data: [0, 1, 2, 3, 4].map((dayOfWeek) => ({
-        roomId: room.id,
-        dayOfWeek,
-        openTime: "08:00",
-        closeTime,
-        isClosed: false,
-      })),
-    });
-
-    // Explicitly permit evening (16:00-20:00) & Saturday (09:00-17:00) external-rental windows ONLY on eligible rooms
-    if (bp.externalRentEligible) {
-      await prisma.externalRentalWindow.createMany({
-        data: [
-          ...[0, 1, 2, 3, 4].map((dayOfWeek) => ({
-            roomId: room.id,
-            dayOfWeek,
-            startTime: closeTime,
-            endTime: "20:00",
-            isEnabled: true,
-          })),
-          {
-            roomId: room.id,
-            dayOfWeek: 6, // Saturday
-            startTime: "09:00",
-            endTime: "17:00",
-            isEnabled: true,
-          },
-        ],
-      });
-    }
+    allRooms.push(r);
+    return r;
   }
 
-  // Dated schedule closure exception (demo national/campus holiday far ahead so current demo reservations remain unaffected)
-  await prisma.roomScheduleException.create({
+  // Central Rooms (RECTORATE)
+  await addRoom({
+    code: "RECT-AUD-01",
+    name: "Auditorium Central du Rectorat",
+    nameEn: "Rectorate Central Auditorium",
+    nameAr: "القاعة الشرفية المركزية للرئاسة",
+    type: "AMPHITHEATER",
+    ownerScope: "RECTORATE",
+    facultyId: null,
+    buildingId: centralBld.bld.id,
+    blockId: centralBld.blk.id,
+    floorId: centralBld.fl0.id,
+    normalCapacity: 320,
+    maxCapacity: 360,
+    responsibleUnitId: null,
+    responsibleStaffId: uRectorate.id,
+    facilities: ["projector", "sound_system", "ac", "videoconf", "wifi"],
+    area: 380,
+    year: 1998,
+    hourlyRateDzd: 22000,
+  });
+
+  await addRoom({
+    code: "RECT-VIS-01",
+    name: "Salle Visioconférence Internationale Rectorat",
+    nameEn: "Rectorate International Videoconf Hall",
+    nameAr: "قاعة المحاضرات الدولية عن بعد",
+    type: "VIDEOCONFERENCE",
+    ownerScope: "RECTORATE",
+    facultyId: null,
+    buildingId: centralBld.bld.id,
+    blockId: centralBld.blk.id,
+    floorId: centralBld.fl1.id,
+    normalCapacity: 50,
+    maxCapacity: 60,
+    responsibleUnitId: null,
+    responsibleStaffId: uRectorate.id,
+    facilities: ["videoconf", "projector", "ac", "wifi"],
+    area: 95,
+    year: 2018,
+  });
+
+  // FAC-TEC Shared Amphitheaters + Visio + Meeting + Sport
+  const amphi1 = await addRoom({
+    code: "AMPHI-1",
+    name: "Amphithéâtre Ibn Rochd (Partagé)",
+    nameEn: "Ibn Rochd Amphitheater (Shared)",
+    nameAr: "مدرج ابن رشد (مشترك)",
+    type: "AMPHITHEATER",
+    ownerScope: "FACULTY",
+    facultyId: facTec.id,
+    buildingId: tecBldAmphi.bld.id,
+    blockId: tecBldAmphi.blk.id,
+    floorId: tecBldAmphi.fl0.id,
+    normalCapacity: 220,
+    maxCapacity: 240,
+    responsibleUnitId: null, // shared via SemesterRoomAllocation
+    facilities: ["projector", "sound_system", "ac", "wifi"],
+    area: 260,
+    year: 2016,
+  });
+
+  const amphi2 = await addRoom({
+    code: "AMPHI-2",
+    name: "Amphithéâtre Al-Khawarizmi (Partagé)",
+    nameEn: "Al-Khawarizmi Amphitheater (Shared)",
+    nameAr: "مدرج الخوارزمي (مشترك)",
+    type: "AMPHITHEATER",
+    ownerScope: "FACULTY",
+    facultyId: facTec.id,
+    buildingId: tecBldAmphi.bld.id,
+    blockId: tecBldAmphi.blk.id,
+    floorId: tecBldAmphi.fl0.id,
+    normalCapacity: 180,
+    maxCapacity: 200,
+    responsibleUnitId: null,
+    facilities: ["projector", "sound_system", "ac", "wifi"],
+    area: 220,
+    year: 2016,
+  });
+
+  await addRoom({
+    code: "VISIO-TEC-01",
+    name: "Salle Visio Soutenances FAC-TEC",
+    type: "VIDEOCONFERENCE",
+    ownerScope: "FACULTY",
+    facultyId: facTec.id,
+    buildingId: tecBldAmphi.bld.id,
+    blockId: tecBldAmphi.blk.id,
+    floorId: tecBldAmphi.fl1.id,
+    normalCapacity: 40,
+    maxCapacity: 45,
+    responsibleUnitId: null,
+    facilities: ["videoconf", "projector", "ac", "wifi"],
+  });
+
+  await addRoom({
+    code: "VISIO-TEC-02",
+    name: "Salle Visio INFO",
+    type: "VIDEOCONFERENCE",
+    ownerScope: "FACULTY",
+    facultyId: facTec.id,
+    buildingId: tecBldInfo.bld.id,
+    blockId: tecBldInfo.blk.id,
+    floorId: tecBldInfo.fl1.id,
+    normalCapacity: 36,
+    maxCapacity: 42,
+    responsibleUnitId: unitByCode.get("DEPT-INFO")!.id,
+    facilities: ["videoconf", "projector", "wifi"],
+  });
+
+  // 14 INFO Rooms (TD + Labs)
+  for (let i = 1; i <= 10; i++) {
+    const code = `INFO-TD-${String(i).padStart(2, "0")}`;
+    await addRoom({
+      code,
+      name: `Salle TD Informatique ${i}`,
+      nameEn: `CS Tutorial Room ${i}`,
+      nameAr: `قاعة الأعمال الموجهة إعلام آلي ${i}`,
+      type: "TD_TP",
+      ownerScope: "FACULTY",
+      facultyId: facTec.id,
+      buildingId: tecBldInfo.bld.id,
+      blockId: tecBldInfo.blk.id,
+      floorId: i <= 5 ? tecBldInfo.fl0.id : tecBldInfo.fl1.id,
+      normalCapacity: 40,
+      maxCapacity: 46,
+      responsibleUnitId: unitByCode.get("DEPT-INFO")!.id,
+      facilities: ["projector", "whiteboard", "wifi", "ac"],
+      wheelchairAccess: i !== 7,
+    });
+  }
+
+  for (let i = 1; i <= 4; i++) {
+    await addRoom({
+      code: `INFO-LAB-${String(i).padStart(2, "0")}`,
+      name: `Laboratoire TP Réseaux & IA ${i}`,
+      type: "TEACHING_LAB",
+      ownerScope: "FACULTY",
+      facultyId: facTec.id,
+      buildingId: tecBldInfo.bld.id,
+      blockId: tecBldInfo.blk.id,
+      floorId: tecBldInfo.fl1.id,
+      normalCapacity: 28,
+      maxCapacity: 32,
+      responsibleUnitId: unitByCode.get("DEPT-INFO")!.id,
+      facilities: ["computers", "projector", "ac", "wifi"],
+      status: i === 4 ? "MAINTENANCE" : "AVAILABLE",
+    });
+  }
+
+  // 12 MECA & ELEC Rooms
+  for (let i = 1; i <= 8; i++) {
+    await addRoom({
+      code: `MECA-TD-${String(i).padStart(2, "0")}`,
+      name: `Salle TD Mécanique ${i}`,
+      type: "TD_TP",
+      ownerScope: "FACULTY",
+      facultyId: facTec.id,
+      buildingId: tecBldMeca.bld.id,
+      blockId: tecBldMeca.blk.id,
+      floorId: i <= 4 ? tecBldMeca.fl0.id : tecBldMeca.fl1.id,
+      normalCapacity: 36,
+      maxCapacity: 42,
+      responsibleUnitId: unitByCode.get("DEPT-MECA")!.id,
+      facilities: ["whiteboard", "projector", "wifi"],
+      status: i === 8 ? "MAINTENANCE" : "AVAILABLE",
+      condition: i >= 7 ? "POOR" : "FAIR",
+      year: 2004,
+    });
+  }
+
+  for (let i = 1; i <= 4; i++) {
+    await addRoom({
+      code: `ELEC-TP-${String(i).padStart(2, "0")}`,
+      name: `Salle TP Électronique ${i}`,
+      type: "TEACHING_LAB",
+      ownerScope: "FACULTY",
+      facultyId: facTec.id,
+      buildingId: tecBldMeca.bld.id,
+      blockId: tecBldMeca.blk.id,
+      floorId: tecBldMeca.fl1.id,
+      normalCapacity: 26,
+      maxCapacity: 30,
+      responsibleUnitId: unitByCode.get("DEPT-ELEC")!.id,
+      facilities: ["lab_benches", "projector", "wifi"],
+    });
+  }
+
+  // 8 Pool & Special Rooms in FAC-TEC (total FAC-TEC = 42 rooms)
+  for (let i = 1; i <= 6; i++) {
+    await addRoom({
+      code: `POOL-TEC-${String(i).padStart(2, "0")}`,
+      name: `Salle Polyvalente Faculté ${i}`,
+      type: "TD_TP",
+      ownerScope: "FACULTY",
+      facultyId: facTec.id,
+      buildingId: tecBldAmphi.bld.id,
+      blockId: tecBldAmphi.blk.id,
+      floorId: tecBldAmphi.fl1.id,
+      normalCapacity: 44,
+      maxCapacity: 50,
+      responsibleUnitId: null, // unassigned pool managed by A3 Room Manager
+      facilities: ["projector", "whiteboard", "ac", "wifi"],
+    });
+  }
+
+  await addRoom({
+    code: "REUN-TEC-01",
+    name: "Salle du Conseil Scientifique FAC-TEC",
+    type: "MEETING_ROOM",
+    ownerScope: "FACULTY",
+    facultyId: facTec.id,
+    buildingId: tecBldInfo.bld.id,
+    blockId: tecBldInfo.blk.id,
+    floorId: tecBldInfo.fl0.id,
+    normalCapacity: 24,
+    maxCapacity: 28,
+    responsibleUnitId: null,
+    facilities: ["videoconf", "projector", "ac", "wifi"],
+  });
+
+  await addRoom({
+    code: "SPORT-TEC-01",
+    name: "Halle Sportive Universitaire Sidi Amar",
+    type: "SPORTS_SPACE",
+    ownerScope: "FACULTY",
+    facultyId: facTec.id,
+    buildingId: tecBldMeca.bld.id,
+    blockId: tecBldMeca.blk.id,
+    floorId: tecBldMeca.fl0.id,
+    normalCapacity: 80,
+    maxCapacity: 100,
+    responsibleUnitId: null,
+    facilities: ["sound_system", "wifi"],
+  });
+
+  // Remaining 7 UBMA faculties (1 building + 2 rooms each = 14 rooms across 7 faculties)
+  for (const f of ubmaRef.faculties) {
+    if (f.code === "FAC-TEC") continue;
+    const fac = facultyByCode.get(f.code)!;
+    const short = f.code.replace("FAC-", "");
+    const dept = unitByCode.get(`DEPT-${short}`)!;
+    const bStruct = await createBuildingWithStructure({
+      facultyId: fac.id,
+      ownerScope: "FACULTY",
+      code: `BAT-${short}`,
+      name: `Bâtiment Principal — ${f.name}`,
+      nameEn: `Main Building — ${f.nameEn}`,
+      nameAr: `المبنى الرئيسي — ${f.nameAr}`,
+      year: 2010,
+      area: 1800,
+      condition: "GOOD",
+    });
+
+    await addRoom({
+      code: `${short}-TD-01`,
+      name: `Salle TD 01 — ${f.code}`,
+      type: "TD_TP",
+      ownerScope: "FACULTY",
+      facultyId: fac.id,
+      buildingId: bStruct.bld.id,
+      blockId: bStruct.blk.id,
+      floorId: bStruct.fl0.id,
+      normalCapacity: 40,
+      maxCapacity: 48,
+      responsibleUnitId: dept.id,
+      facilities: ["projector", "whiteboard", "wifi"],
+    });
+
+    await addRoom({
+      code: `${short}-AMPHI-01`,
+      name: `Amphithéâtre — ${f.code}`,
+      type: "AMPHITHEATER",
+      ownerScope: "FACULTY",
+      facultyId: fac.id,
+      buildingId: bStruct.bld.id,
+      blockId: bStruct.blk.id,
+      floorId: bStruct.fl0.id,
+      normalCapacity: 160,
+      maxCapacity: 180,
+      responsibleUnitId: dept.id,
+      facilities: ["projector", "sound_system", "ac", "wifi"],
+    });
+  }
+
+  // 7. M2 Academic Semesters & Allocations
+  const semPrev = await prisma.academicSemester.create({
     data: {
-      facultyId: faculty.id,
-      date: algiersDateStr(15),
-      isClosed: true,
-      reason: "Journée Portes Ouvertes Campus — Suspension cours réguliers",
+      code: "2025-S2",
+      name: "Semestre 2 (2025/2026 — Archivé)",
+      nameEn: "Semester 2 (2025/2026 — Archived)",
+      nameAr: "السداسي الثاني (مؤرشف)",
+      startDate: algiersSlot(-220, "00:00"),
+      endDate: algiersSlot(-65, "23:59"),
+      status: SemesterStatus.ARCHIVED,
     },
   });
 
-  // 7. Seed 10 Maintenance Tickets across all states
-  const roomByCode = new Map(rooms.map((r) => [r.code, r]));
-  const b2104 = roomByCode.get("B2-104")!;
-  const c1102 = roomByCode.get("C1-102")!;
-  const todayStr = algiersDateStr(0);
-  const tomorrowStr = algiersDateStr(1);
+  const semCurrent = await prisma.academicSemester.create({
+    data: {
+      code: "2026-S1",
+      name: "Semestre 1 (2026/2027 — En cours)",
+      nameEn: "Semester 1 (2026/2027 — Active)",
+      nameAr: "السداسي الأول 2026/2027 (جاري)",
+      startDate: algiersSlot(-60, "00:00"),
+      endDate: algiersSlot(120, "23:59"),
+      status: SemesterStatus.PUBLISHED,
+    },
+  });
 
-  const ticketSpecs: Array<{
-    num: string;
-    roomCode: string;
-    reporterId: string;
-    desc: string;
-    interventionType: MaintenanceInterventionType;
-    category: TicketCategory;
-    urgency: UrgencyLevel;
-    status: MaintenanceStatus;
-    progress: number;
-    schedStart?: Date;
-    schedEnd?: Date;
-    providerType?: "INTERNAL" | "EXTERNAL";
-    providerName?: string;
-    quote?: number;
-    actual?: number;
-    r7?: "PENDING" | "APPROVED" | "REJECTED";
-  }> = [
-    { num: "TCK-2026-0001", roomCode: "B2-104", reporterId: teacherUser.id, desc: "Panne tableau électrique principal & climatisation serveur", interventionType: "CORRECTIVE", category: "SAFETY", urgency: "CRITICAL", status: "IN_PROGRESS", progress: 65, schedStart: new Date(`${algiersDateStr(-1)}T08:00:00+01:00`), schedEnd: new Date(`${algiersDateStr(2)}T18:00:00+01:00`), providerType: "EXTERNAL", providerName: "ElectroPro Annaba", quote: 145000, r7: "APPROVED" },
-    { num: "TCK-2026-0002", roomCode: "C1-102", reporterId: studentUser.id, desc: "Climatiseur central bruyant et fuite condensat", interventionType: "CORRECTIVE", category: "HVAC", urgency: "HIGH", status: "IN_PROGRESS", progress: 45, schedStart: new Date(`${todayStr}T08:00:00+01:00`), schedEnd: new Date(`${algiersDateStr(1)}T17:00:00+01:00`), providerType: "EXTERNAL", providerName: "ClimTech Algérie", quote: 68000, r7: "APPROVED" },
-    { num: "TCK-2026-0003", roomCode: "AMPHI-A", reporterId: teacherUser.id, desc: "Lampe vidéoprojecteur faible — remplacement préventif", interventionType: "PREVENTIVE", category: "EQUIPMENT", urgency: "MEDIUM", status: "REPORTED", progress: 0 },
-    { num: "TCK-2026-0004", roomCode: "A1-105", reporterId: teacherMecaUser.id, desc: "Serrure issue de secours & rampe PMR à sécuriser", interventionType: "CORRECTIVE", category: "ACCESSIBILITY", urgency: "HIGH", status: "REPORTED", progress: 0 },
-    { num: "TCK-2026-0005", roomCode: "B1-102", reporterId: studentUser.id, desc: "3 prises réseau murales non alimentées rangée B", interventionType: "CORRECTIVE", category: "IT_NETWORK", urgency: "MEDIUM", status: "SCHEDULED", progress: 25, schedStart: new Date(`${algiersDateStr(3)}T09:00:00+01:00`), schedEnd: new Date(`${algiersDateStr(3)}T12:00:00+01:00`), providerType: "INTERNAL", providerName: "Équipe Réseau ATS", quote: 12000, r7: "PENDING" },
-    { num: "TCK-2026-0006", roomCode: "C0-SPORT1", reporterId: studentUser.id, desc: "Projecteur LED tribune Nord clignotant", interventionType: "CORRECTIVE", category: "ELECTRICAL", urgency: "LOW", status: "SCHEDULED", progress: 20, schedStart: new Date(`${algiersDateStr(4)}T14:00:00+01:00`), schedEnd: new Date(`${algiersDateStr(4)}T17:00:00+01:00`), providerType: "INTERNAL", providerName: "Équipe Électricité ATS", quote: 18500, r7: "APPROVED" },
-    { num: "TCK-2026-0007", roomCode: "B1-204", reporterId: labDirectorUser.id, desc: "Onduleur rack GPU — calibration préventive annuelle", interventionType: "PREVENTIVE", category: "ELECTRICAL", urgency: "HIGH", status: "ACCEPTED", progress: 100, schedStart: new Date(`${algiersDateStr(-3)}T09:00:00+01:00`), schedEnd: new Date(`${algiersDateStr(-3)}T13:00:00+01:00`), providerType: "EXTERNAL", providerName: "DataPower DZ", quote: 92000, actual: 89000, r7: "APPROVED" },
-    { num: "TCK-2026-0008", roomCode: "AMPHI-B", reporterId: teacherUser.id, desc: "Micro sans fil amphithéâtre grésille", interventionType: "CORRECTIVE", category: "EQUIPMENT", urgency: "MEDIUM", status: "CLOSED", progress: 100, schedStart: new Date(`${algiersDateStr(-6)}T08:30:00+01:00`), schedEnd: new Date(`${algiersDateStr(-6)}T10:30:00+01:00`), providerType: "INTERNAL", providerName: "Atelier Audio ATS", quote: 15000, actual: 14200, r7: "APPROVED" },
-    { num: "TCK-2026-0009", roomCode: "A2-204", reporterId: teacherMecaUser.id, desc: "Store occultant fenêtre est détaché (facture fournisseur en attente)", interventionType: "CORRECTIVE", category: "STRUCTURAL", urgency: "LOW", status: "CLOSED", progress: 100, schedStart: new Date(`${algiersDateStr(-5)}T13:00:00+01:00`), schedEnd: new Date(`${algiersDateStr(-5)}T15:00:00+01:00`), providerType: "INTERNAL", providerName: "Menuiserie Campus", quote: 8000, r7: "APPROVED" },
-    { num: "TCK-2026-0010", roomCode: "C0-VISIO1", reporterId: facultyUser.id, desc: "Maintenance préventive codec visioconférence & firmware", interventionType: "PREVENTIVE", category: "IT_NETWORK", urgency: "MEDIUM", status: "CLOSED", progress: 100, schedStart: new Date(`${algiersDateStr(-4)}T10:00:00+01:00`), schedEnd: new Date(`${algiersDateStr(-4)}T12:00:00+01:00`), providerType: "EXTERNAL", providerName: "VisioNet Pro", quote: 32000, actual: 32000, r7: "APPROVED" },
-  ];
+  await prisma.academicSemester.create({
+    data: {
+      code: "2026-S2",
+      name: "Semestre 2 (2026/2027 — Brouillon)",
+      nameEn: "Semester 2 (2026/2027 — Draft)",
+      nameAr: "السداسي الثاني 2026/2027 (مسودة)",
+      startDate: algiersSlot(125, "00:00"),
+      endDate: algiersSlot(260, "23:59"),
+      status: SemesterStatus.DRAFT,
+    },
+  });
 
-  for (const ts of ticketSpecs) {
-    const r = roomByCode.get(ts.roomCode)!;
-    const finalizedAt = ts.schedEnd ?? new Date();
-    const ticket = await prisma.maintenanceTicket.create({
-      data: {
-        ticketNumber: ts.num,
-        roomId: r.id,
-        reporterId: ts.reporterId,
-        description: ts.desc,
-        interventionType: ts.interventionType,
-        category: ts.category,
-        urgency: ts.urgency,
-        status: ts.status,
-        progressPercent: ts.progress,
-        scheduledStart: ts.schedStart ?? null,
-        scheduledEnd: ts.schedEnd ?? null,
-        providerType: ts.providerType ?? null,
-        providerName: ts.providerName ?? null,
-        quoteAmount: ts.quote ?? null,
-        actualCost: ts.actual ?? null,
-        r7Decision: ts.r7 ?? "PENDING",
-        r7DecidedAt: ts.r7 && ts.r7 !== "PENDING" ? finalizedAt : null,
-        r7DecidedById: ts.r7 && ts.r7 !== "PENDING" ? atsUser.id : null,
-        acceptedById: ts.status === "ACCEPTED" || ts.status === "CLOSED" ? atsUser.id : null,
-        acceptedAt: ts.status === "ACCEPTED" || ts.status === "CLOSED" ? finalizedAt : null,
-        closedById: ts.status === "CLOSED" ? atsUser.id : null,
-        closedAt: ts.status === "CLOSED" ? finalizedAt : null,
-      },
-    });
-    await prisma.maintenanceTimeline.create({
-      data: {
-        ticketId: ticket.id,
-        actorId: ts.reporterId,
-        status: "REPORTED",
-        progressPercent: 0,
-        note: "Signalement initial",
-      },
-    });
-    if (ts.status !== "REPORTED") {
-      await prisma.maintenanceTimeline.create({
+  // Seed 2025-S2 + 2026-S1 exclusive allocations & shared amphi allocations
+  for (const rm of allRooms) {
+    if (rm.ownerScope !== "FACULTY") continue;
+
+    if (rm.code === "AMPHI-1") {
+      const alloc = await prisma.semesterRoomAllocation.create({
         data: {
-          ticketId: ticket.id,
-          actorId: atsUser.id,
-          status: ts.status,
-          progressPercent: ts.progress,
-          note: `Mise à jour statut → ${ts.status}`,
+          semesterId: semCurrent.id,
+          roomId: rm.id,
+          assignedUnitId: null,
+          isShared: true,
+          status: AllocationStatus.PUBLISHED,
+          preparedById: uRoomMgr.id,
+          validatedById: uFaculty.id,
+          publishedAt: algiersSlot(-58, "09:00"),
+          notes: "Partagé hebdomadairement entre INFO (Dim/Mar) et MECA (Lun/Mer)",
+        },
+      });
+      await prisma.sharedAllocationSlot.createMany({
+        data: [
+          {
+            allocationId: alloc.id,
+            semesterId: semCurrent.id,
+            roomId: rm.id,
+            unitId: unitByCode.get("DEPT-INFO")!.id,
+            dayOfWeek: 0,
+            startTime: "08:00",
+            endTime: "12:30",
+          },
+          {
+            allocationId: alloc.id,
+            semesterId: semCurrent.id,
+            roomId: rm.id,
+            unitId: unitByCode.get("DEPT-MECA")!.id,
+            dayOfWeek: 1,
+            startTime: "08:00",
+            endTime: "12:30",
+          },
+          {
+            allocationId: alloc.id,
+            semesterId: semCurrent.id,
+            roomId: rm.id,
+            unitId: unitByCode.get("DEPT-INFO")!.id,
+            dayOfWeek: 2,
+            startTime: "08:00",
+            endTime: "12:30",
+          },
+          {
+            allocationId: alloc.id,
+            semesterId: semCurrent.id,
+            roomId: rm.id,
+            unitId: unitByCode.get("DEPT-MECA")!.id,
+            dayOfWeek: 3,
+            startTime: "08:00",
+            endTime: "12:30",
+          },
+        ],
+      });
+      continue;
+    }
+
+    if (rm.code === "AMPHI-2") {
+      const alloc = await prisma.semesterRoomAllocation.create({
+        data: {
+          semesterId: semCurrent.id,
+          roomId: rm.id,
+          assignedUnitId: null,
+          isShared: true,
+          status: AllocationStatus.PUBLISHED,
+          preparedById: uRoomMgr.id,
+          validatedById: uFaculty.id,
+          publishedAt: algiersSlot(-58, "09:00"),
+        },
+      });
+      await prisma.sharedAllocationSlot.createMany({
+        data: [
+          {
+            allocationId: alloc.id,
+            semesterId: semCurrent.id,
+            roomId: rm.id,
+            unitId: unitByCode.get("DEPT-ELEC")!.id,
+            dayOfWeek: 0,
+            startTime: "08:00",
+            endTime: "13:00",
+          },
+          {
+            allocationId: alloc.id,
+            semesterId: semCurrent.id,
+            roomId: rm.id,
+            unitId: unitByCode.get("DEPT-ELTH")!.id,
+            dayOfWeek: 4,
+            startTime: "08:00",
+            endTime: "13:00",
+          },
+        ],
+      });
+      continue;
+    }
+
+    const isDraftPool = rm.code === "POOL-TEC-01" || rm.code === "POOL-TEC-02";
+    await prisma.semesterRoomAllocation.create({
+      data: {
+        semesterId: semCurrent.id,
+        roomId: rm.id,
+        assignedUnitId: isDraftPool ? unitByCode.get("DEPT-INFO")!.id : rm.responsibleUnitId,
+        isShared: false,
+        status: isDraftPool ? AllocationStatus.DRAFT : AllocationStatus.PUBLISHED,
+        preparedById: uRoomMgr.id,
+        validatedById: isDraftPool ? null : uFaculty.id,
+        publishedAt: isDraftPool ? null : algiersSlot(-58, "09:00"),
+      },
+    });
+
+    if (rm.responsibleUnitId) {
+      await prisma.semesterRoomAllocation.create({
+        data: {
+          semesterId: semPrev.id,
+          roomId: rm.id,
+          assignedUnitId: rm.responsibleUnitId,
+          isShared: false,
+          status: AllocationStatus.PUBLISHED,
+          preparedById: uRoomMgr.id,
+          validatedById: uFaculty.id,
+          publishedAt: algiersSlot(-215, "09:00"),
         },
       });
     }
   }
 
-  // 8. Seed 150 Reservations across 2 weeks (days -4 .. +9)
-  // Keep tomorrow (day +1) 09:00-11:00 FREE on A1-101, A1-102, A1-103, A1-104 for Demo #1 & #2!
-  // Seed a CONFIRMED MEETING on C1-201 tomorrow (day +1) 10:00-12:00 by teacherMecaUser for Demo #3 (Arbitration)!
-  // Also seed an active booking RIGHT NOW on AMPHI-A (for live QR verify demo if tested today!)
-  const reservationsToCreate: Array<{
-    roomId: string;
-    requesterId: string;
-    startTime: Date;
-    endTime: Date;
-    purpose: string;
-    usageType: UsageType;
-    headcount: number;
-    requiredEquipment: string[];
-    status: ReservationStatus;
-    sourceSystem: string;
-  }> = [];
+  // 8. 300 R7 Furniture & Equipment Inventory Items
+  const categories = [
+    { cat: "FURNITURE", desc: "Table universitaire double acier/bois" },
+    { cat: "FURNITURE", desc: "Chaise amphithéâtre / étudiant" },
+    { cat: "AV_IT", desc: "Vidéoprojecteur Laser WUXGA" },
+    { cat: "AV_IT", desc: "Poste informatique pédagogique Dell/HP" },
+    { cat: "CLIMATE", desc: "Climatiseur Split Inverter 18000 BTU" },
+    { cat: "BOARD", desc: "Tableau blanc magnétique grand format" },
+  ];
+  const conditions: RoomCondition[] = ["EXCELLENT", "GOOD", "GOOD", "FAIR", "GOOD"];
+  const inventoryItemsCreated: Array<{ id: string; currentRoomId: string; inventoryCode: string }> = [];
 
-  // Special Demo #3 Anchor: Tomorrow 10:00-12:00 CONFIRMED MEETING in C1-201 by Mech teacher
-  const c1201 = roomByCode.get("C1-201")!;
-  reservationsToCreate.push({
-    roomId: c1201.id,
-    requesterId: teacherMecaUser.id,
-    startTime: new Date(`${tomorrowStr}T10:00:00+01:00`),
-    endTime: new Date(`${tomorrowStr}T12:00:00+01:00`),
-    purpose: "Réunion Commission Pédagogique Mécanique",
-    usageType: "MEETING",
-    headcount: 18,
-    requiredEquipment: ["projector"],
-    status: "CONFIRMED",
-    sourceSystem: "WEB",
-  });
-
-  // Track occupied intervals per room to guarantee zero overlaps on CONFIRMED reservations
-  const occupiedByRoom = new Map<string, Array<{ s: number; e: number }>>();
-  const markOccupied = (roomId: string, s: Date, e: Date) => {
-    const arr = occupiedByRoom.get(roomId) || [];
-    arr.push({ s: s.getTime(), e: e.getTime() });
-    occupiedByRoom.set(roomId, arr);
-  };
-  const hasConflict = (roomId: string, s: Date, e: Date) => {
-    if (roomId === b2104.id || roomId === c1102.id) return true;
-    const arr = occupiedByRoom.get(roomId) || [];
-    return arr.some((x) => x.s < e.getTime() && x.e > s.getTime());
-  };
-
-  markOccupied(
-    c1201.id,
-    new Date(`${tomorrowStr}T10:00:00+01:00`),
-    new Date(`${tomorrowStr}T12:00:00+01:00`)
-  );
-
-  // Also add an active slot RIGHT NOW on A2-205 so QR pass demo can be tested at current hour
-  const now = new Date();
-  const nowHour = Number(
-    new Intl.DateTimeFormat("en-GB", { timeZone: "Africa/Algiers", hour: "2-digit", hour12: false }).format(now)
-  );
-  if (nowHour >= 8 && nowHour <= 19) {
-    const a2205 = roomByCode.get("A2-205")!;
-    const activeStart = new Date(`${todayStr}T${String(nowHour).padStart(2, "0")}:00:00+01:00`);
-    const activeEnd = new Date(`${todayStr}T${String(Math.min(21, nowHour + 2)).padStart(2, "0")}:00:00+01:00`);
-    reservationsToCreate.push({
-      roomId: a2205.id,
-      requesterId: teacherUser.id,
-      startTime: activeStart,
-      endTime: activeEnd,
-      purpose: "Séance Tutorat L3 (Créneau Actif QR)",
-      usageType: "REGULAR_CLASS",
-      headcount: 15,
-      requiredEquipment: ["projector"],
-      status: "CONFIRMED",
-      sourceSystem: "WEB",
+  for (let idx = 1; idx <= 300; idx++) {
+    const targetRoom = allRooms[(idx - 1) % allRooms.length];
+    const tpl = categories[(idx - 1) % categories.length];
+    const code = `R7-INV-2026-${String(idx).padStart(4, "0")}`;
+    const item = await prisma.inventoryItem.create({
+      data: {
+        inventoryCode: code,
+        description: `${tpl.desc} #${idx}`,
+        category: tpl.cat,
+        condition: conditions[idx % conditions.length],
+        entryDate: algiersSlot(-365 + (idx % 120), "09:00"),
+        currentRoomId: targetRoom.id,
+      },
     });
-    markOccupied(a2205.id, activeStart, activeEnd);
+    await prisma.inventoryMovement.create({
+      data: {
+        itemId: item.id,
+        fromRoomId: null,
+        toRoomId: targetRoom.id,
+        actorId: uRoomMgr.id,
+        reason: "Inventaire initial R7 Patrex v2.0",
+        movedAt: item.entryDate,
+      },
+    });
+    inventoryItemsCreated.push(item);
   }
 
-  const timeSlots = [
-    ["08:00", "10:00"],
-    ["10:00", "12:00"],
-    ["12:30", "14:00"],
-    ["14:00", "16:00"],
-    ["16:00", "18:00"],
-  ];
-
-  const demoProtectedTomorrow = new Set(["A1-101", "A1-102", "A1-103", "A1-104", "B1-201", "B1-202"]);
-  const availableRooms = rooms.filter((r) => r.status === "AVAILABLE" && r.responsibleUnitId !== null);
-
-  const purposesByUsage: Record<UsageType, string[]> = {
-    REGULAR_CLASS: ["Cours Algorithmique", "TD Systèmes d'Exploitation", "TP Bases de Données", "Cours Résistance des Matériaux", "TD Analyse Numérique"],
-    EXAM: ["Examen Partiel S1", "Contrôle Continu L2", "Examen Rattrapage M1"],
-    EVENT: ["Séminaire IA & Robotique", "Journée Scientifique Doctorants", "Colloque Génie Civil"],
-    MEETING: ["Réunion Équipe Pédagogique", "Comité Scientifique", "Point Projet Fin d'Études"],
-    FREE_USE: ["Révision Groupe Étudiant", "Atelier Club Scientifique", "Entraînement Tournoi Inter-Facultés"],
-    EXTERNAL_RENTAL: ["Convention Formation Entreprise Externe", "Concours Partenaire National", "Symposium Externe"],
-  };
-
-  const usagesCycle: UsageType[] = ["REGULAR_CLASS", "REGULAR_CLASS", "REGULAR_CLASS", "MEETING", "EVENT", "FREE_USE", "EXAM"];
-
-  let idx = 0;
-  for (let dayOffset = -4; dayOffset <= 9 && reservationsToCreate.length < 150; dayOffset++) {
-    const dStr = algiersDateStr(dayOffset);
-    for (const room of availableRooms) {
-      if (reservationsToCreate.length >= 150) break;
-      for (let sIdx = 0; sIdx < timeSlots.length && reservationsToCreate.length < 150; sIdx++) {
-        // Skip some slots deterministically to spread 150 bookings realistically across 14 days
-        if ((idx + sIdx) % 3 !== 0) {
-          idx++;
-          continue;
-        }
-        const [st, en] = timeSlots[sIdx];
-        // Protect tomorrow 08:00-12:00 on our 40-person projector demo rooms so Demo #1 & #2 always have 3+ alternatives!
-        if (dayOffset === 1 && demoProtectedTomorrow.has(room.code) && (st === "08:00" || st === "10:00")) {
-          idx++;
-          continue;
-        }
-
-        const startTime = new Date(`${dStr}T${st}:00+01:00`);
-        const endTime = new Date(`${dStr}T${en}:00+01:00`);
-        if (hasConflict(room.id, startTime, endTime)) {
-          idx++;
-          continue;
-        }
-
-        let usage = usagesCycle[idx % usagesCycle.length];
-        if (usage === "FREE_USE" && !room.freeUseEligible) {
-          usage = "REGULAR_CLASS";
-        }
-        const requester =
-          usage === "FREE_USE"
-            ? studentUser
-            : idx % 4 === 0
-              ? teacherMecaUser
-              : idx % 5 === 0
-                ? labDirectorUser
-                : teacherUser;
-
-        const status: ReservationStatus =
-          idx % 12 === 11
-            ? "REQUESTED"
-            : idx % 17 === 16
-              ? "REFUSED"
-              : idx % 23 === 22
-                ? "CANCELLED"
-                : "CONFIRMED";
-
-        const headcount = Math.max(5, Math.min(room.normalCapacity, Math.floor(room.maxCapacity * 0.7)));
-        const reqEq = room.facilities.includes("projector") ? ["projector"] : [];
-        const list = purposesByUsage[usage];
-        const purpose = `${list[idx % list.length]} — ${room.code}`;
-        const sourceSystem = usage === "EVENT" ? "R6" : usage === "REGULAR_CLASS" && idx % 2 === 0 ? "R2" : "WEB";
-
-        reservationsToCreate.push({
-          roomId: room.id,
-          requesterId: requester.id,
-          startTime,
-          endTime,
-          purpose,
-          usageType: usage,
-          headcount,
-          requiredEquipment: reqEq,
-          status,
-          sourceSystem,
-        });
-
-        if (status === "CONFIRMED") {
-          markOccupied(room.id, startTime, endTime);
-        }
-        idx++;
-      }
+  // 9. RG-04 Academic Calendar Entries (Holidays, Vacations, Exam Period, Ramadan)
+  let holidayDemoDate = algiersDateStr(12);
+  for (let d = 10; d <= 16; d++) {
+    const cand = algiersDateStr(d);
+    const dow = new Date(`${cand}T12:00:00+01:00`).getUTCDay();
+    if (dow >= 0 && dow <= 4) {
+      holidayDemoDate = cand;
+      break;
     }
   }
-
-  for (let i = 0; i < reservationsToCreate.length; i++) {
-    const item = reservationsToCreate[i];
-    const ref = `RES-2026-${String(i + 1).padStart(4, "0")}`;
-    const created = await prisma.reservation.create({
-      data: {
-        referenceCode: ref,
-        roomId: item.roomId,
-        requesterId: item.requesterId,
-        startTime: item.startTime,
-        endTime: item.endTime,
-        purpose: item.purpose,
-        usageType: item.usageType,
-        headcount: item.headcount,
-        requiredEquipment: item.requiredEquipment,
-        status: item.status,
-        qrToken: item.status === "CONFIRMED" ? crypto.randomUUID() : null,
-        sourceSystem: item.sourceSystem,
-        decidedById: item.status !== "REQUESTED" ? deptHeadUser.id : null,
-        decidedAt: item.status !== "REQUESTED" ? new Date() : null,
-        decisionReason: item.status === "REFUSED" ? "Créneau réservé aux travaux dirigés prioritaires" : null,
-      },
-    });
-    await prisma.reservationHistory.create({
-      data: {
-        reservationId: created.id,
-        actorId: item.requesterId,
-        action: item.status === "CONFIRMED" ? "SEEDED_CONFIRMED" : `SEEDED_${item.status}`,
-        toStatus: item.status,
-        note: `Données initiales (${item.sourceSystem})`,
-      },
-    });
-  }
-
-  // 9. Property Plans (M8) & Annual Condition Report
-  const storageRoot = path.resolve(process.cwd(), process.env.STORAGE_DIR || "./storage");
-  const plansDir = path.join(storageRoot, "plans");
-  await fs.mkdir(plansDir, { recursive: true });
-  const samplePdfPath = path.join(plansDir, "plan-batiment-a.pdf");
-  const samplePdfContent = `%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF`;
-  await fs.writeFile(samplePdfPath, samplePdfContent, "utf8");
-
-  await prisma.propertyPlan.create({
-    data: {
-      buildingId: buildings[0].id,
-      title: "Plan Architectural RDC & R+1 — Bâtiment A",
-      fileType: "PDF",
-      fileName: "plan-batiment-a.pdf",
-      storagePath: "plans/plan-batiment-a.pdf",
-      fileSize: Buffer.byteLength(samplePdfContent),
-      uploadedById: atsUser.id,
-    },
-  });
-
-  const condReport = await prisma.conditionReport.create({
-    data: {
-      facultyId: faculty.id,
-      year: 2026,
-      title: "Rapport Annuel d'État du Patrimoine — Faculté SI 2026",
-      summary: "Inspection complète des bâtiments A, B et C : étanchéité, CVC, réseaux électriques et sécurité incendie.",
-      status: "PUBLISHED",
-      totalBudget: 3450000,
-      createdById: atsUser.id,
-    },
-  });
-
-  await prisma.conditionFinding.createMany({
+  await prisma.academicCalendarEntry.createMany({
     data: [
       {
-        reportId: condReport.id,
-        buildingId: buildings[1].id,
-        roomId: b2104.id,
-        title: "Remplacement armoire électrique B2-104",
-        description: "Disjoncteurs vétustes nécessitant mise aux normes NFC 15-100.",
-        category: "SAFETY",
-        isMajor: true,
-        priority: "CRITICAL",
-        estimatedBudget: 1200000,
+        code: "HOL-FIXED-DEMO",
+        title: "Journée Nationale / Jour Férié Universitaire",
+        titleEn: "National Academic Holiday",
+        titleAr: "يوم عطلة وطنية جامعية",
+        type: AcademicCalendarType.HOLIDAY,
+        startDate: holidayDemoDate,
+        endDate: holidayDemoDate,
+        sourceSystem: "R2",
       },
       {
-        reportId: condReport.id,
-        buildingId: buildings[0].id,
-        roomId: roomByCode.get("A1-105")!.id,
-        title: "Conformité accès PMR & issue de secours Aile A",
-        description: "Rampe d'accès et barre anti-panique requises pour l'accessibilité PMR.",
-        category: "ACCESSIBILITY",
-        isMajor: true,
-        priority: "HIGH",
-        estimatedBudget: 620000,
+        code: "HOL-HIST-01",
+        title: "Jour Férié Antérieur",
+        titleEn: "Previous Public Holiday",
+        titleAr: "عطلة سابقة",
+        type: AcademicCalendarType.HOLIDAY,
+        startDate: algiersDateStr(-30),
+        endDate: algiersDateStr(-30),
+        sourceSystem: "R2",
       },
       {
-        reportId: condReport.id,
-        buildingId: buildings[2].id,
-        roomId: c1102.id,
-        title: "Réfection groupe froid CVC Bâtiment C",
-        description: "Compresseur secondaire à remplacer avant la période estivale.",
-        category: "MEP",
-        isMajor: false,
-        priority: "HIGH",
-        estimatedBudget: 1450000,
+        code: "VAC-HIVER",
+        title: "Vacances Universitaires d'Hiver",
+        titleEn: "Winter Academic Break",
+        titleAr: "العطلة الجامعية الشتوية",
+        type: AcademicCalendarType.VACATION,
+        startDate: algiersDateStr(35),
+        endDate: algiersDateStr(42),
+        sourceSystem: "R2",
       },
       {
-        reportId: condReport.id,
-        buildingId: buildings[0].id,
-        title: "Étanchéité toiture terrasse Bâtiment A",
-        description: "Reprise préventive des joints de dilatation.",
-        category: "STRUCTURAL",
-        isMajor: false,
-        priority: "MEDIUM",
-        estimatedBudget: 800000,
+        code: "EXAM-S1-2026",
+        title: "Période Officielle des Examens S1 (EMD)",
+        titleEn: "Official S1 Exams Period (EMD)",
+        titleAr: "فترة الامتحانات الرسمية للسداسي الأول",
+        type: AcademicCalendarType.EXAM_PERIOD,
+        startDate: algiersDateStr(20),
+        endDate: algiersDateStr(32),
+        sourceSystem: "R2",
+      },
+      {
+        code: "RAMADAN-2026",
+        title: "Horaires Aménagés Ramadan",
+        titleEn: "Ramadan Adjusted Timetable",
+        titleAr: "التوقيت المكيّف لشهر رمضان",
+        type: AcademicCalendarType.RAMADAN,
+        startDate: algiersDateStr(50),
+        endDate: algiersDateStr(79),
+        sourceSystem: "R2",
       },
     ],
   });
 
-  // 10. Preventive Maintenance Contracts (M9)
-  const contract1 = await prisma.maintenanceContract.create({
+  await prisma.ramadanTimetableSlot.createMany({
+    data: [
+      { standardStart: "08:00", standardEnd: "09:30", ramadanStart: "08:30", ramadanEnd: "09:45" },
+      { standardStart: "09:40", standardEnd: "11:10", ramadanStart: "09:50", ramadanEnd: "11:05" },
+      { standardStart: "11:20", standardEnd: "12:50", ramadanStart: "11:10", ramadanEnd: "12:25" },
+      { standardStart: "14:00", standardEnd: "15:30", ramadanStart: "13:30", ramadanEnd: "14:45" },
+      { standardStart: "15:40", standardEnd: "17:10", ramadanStart: "14:50", ramadanEnd: "16:05" },
+    ],
+  });
+
+  // 10. 150 Reservations (including 20 past R2 sessions without open attendance + USED/NOT_USED/UNKNOWN + Central + Other 7 Faculties)
+  const infoRooms = allRooms.filter((r) => r.code.startsWith("INFO-TD-"));
+  const otherRooms = allRooms.filter((r) => !r.code.startsWith("INFO-TD-"));
+  const slotPairs = [
+    ["08:00", "09:30"],
+    ["09:45", "11:15"],
+    ["11:30", "13:00"],
+    ["14:00", "15:30"],
+    ["15:45", "17:15"],
+  ];
+
+  // Track used room+day+slot so EXCLUDE constraint never collides!
+  const occupiedKeys = new Set<string>();
+
+  let resCount = 0;
+  // 20 past R2 EDT sessions WITHOUT open attendance
+  for (let i = 0; i < 20; i++) {
+    const dayOffset = -((i % 12) + 2);
+    const dStr = algiersDateStr(dayOffset);
+    const dow = new Date(`${dStr}T12:00:00+01:00`).getUTCDay();
+    const adjDay = dow === 5 ? dayOffset - 1 : dow === 6 ? dayOffset - 2 : dayOffset;
+    const room = infoRooms[i % infoRooms.length];
+    const [st, et] = slotPairs[Math.floor(i / infoRooms.length) % slotPairs.length];
+    const key = `${room.id}:${algiersDateStr(adjDay)}:${st}`;
+    if (occupiedKeys.has(key)) continue;
+    occupiedKeys.add(key);
+
+    await prisma.reservation.create({
+      data: {
+        referenceCode: `R2-PAST-${String(i + 1).padStart(3, "0")}`,
+        roomId: room.id,
+        requesterId: uTeacher1.id,
+        startTime: algiersSlot(adjDay, st),
+        endTime: algiersSlot(adjDay, et),
+        purpose: `Cours L2/L3 R2 sans pointage #${i + 1}`,
+        usageType: UsageType.REGULAR_CLASS,
+        headcount: 30,
+        requiredEquipment: ["projector"],
+        status: ReservationStatus.CONFIRMED,
+        sourceSystem: "R2",
+        attendanceOpened: null,
+        usageStatus: UsageDeclarationStatus.UNKNOWN,
+        usageSource: UsageDeclarationSource.NONE,
+        decidedById: uDeptInfo.id,
+        decidedAt: algiersSlot(adjDay - 3, "10:00"),
+      },
+    });
+    resCount++;
+  }
+
+  // Fill remaining up to 150 realistic bookings across rooms & usages
+  let attempt = 0;
+  while (resCount < 150 && attempt < 600) {
+    attempt++;
+    const dayOffset = ((attempt * 3) % 45) - 20;
+    const dStr = algiersDateStr(dayOffset);
+    const dow = new Date(`${dStr}T12:00:00+01:00`).getUTCDay();
+    if (dow === 5 || dow === 6) continue;
+    if (dayOffset === 14 || (dayOffset >= 35 && dayOffset <= 42)) continue;
+
+    const rm = otherRooms[attempt % otherRooms.length];
+    if (rm.status === "MAINTENANCE" || rm.type === "SPORTS_SPACE" || rm.type === "MEETING_ROOM") continue;
+
+    const [st, et] = slotPairs[attempt % slotPairs.length];
+    const key = `${rm.id}:${dStr}:${st}`;
+    if (occupiedKeys.has(key)) continue;
+    occupiedKeys.add(key);
+
+    const isPast = dayOffset < 0;
+    const status: ReservationStatus =
+      dayOffset > 2 && attempt % 11 === 0
+        ? "REQUESTED"
+        : attempt % 23 === 0
+          ? "REFUSED"
+          : "CONFIRMED";
+
+    const usageType: UsageType =
+      attempt % 13 === 0
+        ? "EXAM"
+        : attempt % 17 === 0
+          ? "DEFENSE"
+          : attempt % 9 === 0
+            ? "EVENT"
+            : "REGULAR_CLASS";
+
+    const usageStatus: UsageDeclarationStatus =
+      isPast && status === "CONFIRMED"
+        ? attempt % 4 === 0
+          ? "NOT_USED"
+          : "USED"
+        : "UNKNOWN";
+
+    await prisma.reservation.create({
+      data: {
+        referenceCode: `PAT-${String(resCount + 1).padStart(4, "0")}`,
+        roomId: rm.id,
+        requesterId: rm.code.startsWith("MECA") ? uTeacher2.id : uTeacher1.id,
+        startTime: algiersSlot(dayOffset, st),
+        endTime: algiersSlot(dayOffset, et),
+        purpose: `${usageType} — Séance ${rm.code} (#${resCount + 1})`,
+        usageType,
+        isEmd: usageType === "EXAM",
+        headcount: Math.min(rm.examCapacity, 28),
+        requiredEquipment: [],
+        status,
+        sourceSystem: attempt % 3 === 0 ? "R2" : "WEB",
+        attendanceOpened:
+          attempt % 3 === 0 && isPast ? usageStatus === "USED" : null,
+        usageStatus,
+        usageSource:
+          usageStatus === "UNKNOWN"
+            ? "NONE"
+            : attempt % 3 === 0
+              ? "R2_ATTENDANCE_IMPORT"
+              : "REQUESTER_SELF_DECLARATION",
+        qrToken: status === "CONFIRMED" ? crypto.randomUUID() : null,
+        decidedById: status === "REQUESTED" ? null : uDeptInfo.id,
+        decidedAt: status === "REQUESTED" ? null : algiersSlot(dayOffset - 2, "10:00"),
+      },
+    });
+    resCount++;
+  }
+
+  // 11. 10 Maintenance Tickets (incl. 1 SLA OVERDUE + 2 recent faults on INFO-TD-02 so next = 3rd in 30d)
+  const infoTd02 = infoRooms.find((r) => r.code === "INFO-TD-02")!;
+  const infoLab04 = allRooms.find((r) => r.code === "INFO-LAB-04")!;
+  const mecaTd08 = allRooms.find((r) => r.code === "MECA-TD-08")!;
+
+  const ticketSpecs: Array<{
+    num: string;
+    roomId: string;
+    reporterId: string;
+    assignedAgentId: string | null;
+    desc: string;
+    urgency: UrgencyLevel;
+    status: MaintenanceStatus;
+    isBlocking: boolean;
+    slaHours: number;
+    createdOffsetHours: number;
+    actualCost: number | null;
+    quoteAmount: number | null;
+  }> = [
+    {
+      num: "TCK-2026-OVERDUE",
+      roomId: mecaTd08.id,
+      reporterId: uTeacher2.id,
+      assignedAgentId: uMaintAgent.id,
+      desc: "Tableau électrique instable — Dépassement SLA Urgent 24h",
+      urgency: "CRITICAL",
+      status: "SCHEDULED",
+      isBlocking: true,
+      slaHours: 24,
+      createdOffsetHours: -30, // SLA due 6h ago -> OVERDUE FIRST in TB-02!
+      actualCost: null,
+      quoteAmount: 42000,
+    },
+    {
+      num: "TCK-2026-REC01",
+      roomId: infoTd02.id,
+      reporterId: uTeacher1.id,
+      assignedAgentId: uMaintAgent.id,
+      desc: "Panne #1/30j — Prise HDMI vidéoprojecteur défectueuse",
+      urgency: "MEDIUM",
+      status: "CLOSED",
+      isBlocking: false,
+      slaHours: 168,
+      createdOffsetHours: -240,
+      actualCost: 8500,
+      quoteAmount: 9000,
+    },
+    {
+      num: "TCK-2026-REC02",
+      roomId: infoTd02.id,
+      reporterId: uStudent.id,
+      assignedAgentId: uMaintAgent.id,
+      desc: "Panne #2/30j — Faux contact éclairage rangée B",
+      urgency: "MEDIUM",
+      status: "CLOSED",
+      isBlocking: false,
+      slaHours: 168,
+      createdOffsetHours: -120,
+      actualCost: 11200,
+      quoteAmount: 12000,
+    },
+    {
+      num: "TCK-2026-0004",
+      roomId: infoLab04.id,
+      reporterId: uDeptInfo.id,
+      assignedAgentId: uMaintAgent.id,
+      desc: "Clim en panne & switch réseau hors service",
+      urgency: "HIGH",
+      status: "IN_PROGRESS",
+      isBlocking: true,
+      slaHours: 72,
+      createdOffsetHours: -18,
+      actualCost: null,
+      quoteAmount: 55000,
+    },
+    {
+      num: "TCK-2026-0005",
+      roomId: amphi1.id,
+      reporterId: uStudent.id,
+      assignedAgentId: null,
+      desc: "Micro pupitre sans fil intermittent",
+      urgency: "MEDIUM",
+      status: "REPORTED",
+      isBlocking: false,
+      slaHours: 168,
+      createdOffsetHours: -5,
+      actualCost: null,
+      quoteAmount: null,
+    },
+    {
+      num: "TCK-2026-0006",
+      roomId: amphi2.id,
+      reporterId: uTeacher1.id,
+      assignedAgentId: uMaintAgent.id,
+      desc: "Remplacement lampe vidéoprojecteur",
+      urgency: "LOW",
+      status: "CLOSED",
+      isBlocking: false,
+      slaHours: 168,
+      createdOffsetHours: -400,
+      actualCost: 29000,
+      quoteAmount: 30000,
+    },
+    {
+      num: "TCK-2026-0007",
+      roomId: allRooms.find((r) => r.code === "RECT-AUD-01")!.id,
+      reporterId: uRectorate.id,
+      assignedAgentId: null,
+      desc: "Vérification préventive sonorisation auditorium",
+      urgency: "LOW",
+      status: "CLOSED",
+      isBlocking: false,
+      slaHours: 168,
+      createdOffsetHours: -500,
+      actualCost: 18000,
+      quoteAmount: 18000,
+    },
+    {
+      num: "TCK-2026-0008",
+      roomId: allRooms.find((r) => r.code === "INFO-TD-03")!.id,
+      reporterId: uTeacher1.id,
+      assignedAgentId: uMaintAgent.id,
+      desc: "Serrure porte d'accès bloquée",
+      urgency: "HIGH",
+      status: "ACCEPTED",
+      isBlocking: false,
+      slaHours: 72,
+      createdOffsetHours: -20,
+      actualCost: 7500,
+      quoteAmount: 8000,
+    },
+    {
+      num: "TCK-2026-0009",
+      roomId: allRooms.find((r) => r.code === "MECA-TD-01")!.id,
+      reporterId: uDeptMeca.id,
+      assignedAgentId: null,
+      desc: "Vitre fissurée côté cour",
+      urgency: "MEDIUM",
+      status: "REPORTED",
+      isBlocking: false,
+      slaHours: 168,
+      createdOffsetHours: -10,
+      actualCost: null,
+      quoteAmount: null,
+    },
+    {
+      num: "TCK-2026-0010",
+      roomId: allRooms.find((r) => r.code === "ELEC-TP-01")!.id,
+      reporterId: uTeacher2.id,
+      assignedAgentId: uMaintAgent.id,
+      desc: "Calibration banc d'essai oscilloscopes",
+      urgency: "HIGH",
+      status: "SCHEDULED",
+      isBlocking: true,
+      slaHours: 72,
+      createdOffsetHours: -8,
+      actualCost: null,
+      quoteAmount: 36000,
+    },
+  ];
+
+  const nowMs = Date.now();
+  for (const tk of ticketSpecs) {
+    const createdAt = new Date(nowMs + tk.createdOffsetHours * 3600 * 1000);
+    const dueAt = new Date(createdAt.getTime() + tk.slaHours * 3600 * 1000);
+    const created = await prisma.maintenanceTicket.create({
+      data: {
+        ticketNumber: tk.num,
+        roomId: tk.roomId,
+        inventoryItemId: inventoryItemsCreated[0]?.id ?? null,
+        reporterId: tk.reporterId,
+        assignedAgentId: tk.assignedAgentId,
+        description: tk.desc,
+        urgency: tk.urgency,
+        interventionType: MaintenanceInterventionType.CORRECTIVE,
+        category: TicketCategory.EQUIPMENT,
+        isBlocking: tk.isBlocking,
+        slaHours: tk.slaHours,
+        dueAt,
+        status: tk.status,
+        progressPercent: tk.status === "CLOSED" || tk.status === "ACCEPTED" ? 100 : tk.status === "IN_PROGRESS" ? 50 : 15,
+        scheduledStart:
+          tk.status === "SCHEDULED" || tk.status === "IN_PROGRESS"
+            ? algiersSlot(1, "09:00")
+            : null,
+        scheduledEnd:
+          tk.status === "SCHEDULED" || tk.status === "IN_PROGRESS"
+            ? algiersSlot(1, "13:00")
+            : null,
+        actualCost: tk.actualCost,
+        quoteAmount: tk.quoteAmount,
+        createdAt,
+      },
+    });
+    await prisma.maintenanceTimeline.create({
+      data: {
+        ticketId: created.id,
+        actorId: tk.reporterId,
+        status: tk.status,
+        progressPercent: created.progressPercent,
+        note: tk.desc,
+        createdAt,
+      },
+    });
+  }
+
+  // 12. Preventive Contracts & Condition Report
+  const c1 = await prisma.maintenanceContract.create({
     data: {
-      contractCode: "CTR-2026-CVC1",
-      title: "Contrat Maintenance Préventive CVC & Climatisation",
-      providerName: "ClimTech Algérie",
-      providerContact: "contact@climtech-dz.local · +213 38 00 11 22",
+      contractCode: "CTR-HVAC-2026",
+      title: "Maintenance préventive climatisation FAC-TEC",
+      providerName: "ClimEst Annaba SARL",
+      providerContact: "contact@climest.dz",
       frequency: "QUARTERLY",
-      annualCost: 960000,
-      startDate: new Date("2026-01-01T00:00:00Z"),
-      endDate: new Date("2026-12-31T23:59:59Z"),
-      nextInspectionDate: new Date(Date.now() + 5 * 86400000), // Due in 5 days -> triggers reminder!
+      annualCost: 480000,
+      startDate: algiersSlot(-180, "08:00"),
+      endDate: algiersSlot(185, "18:00"),
+      nextInspectionDate: algiersSlot(7, "09:00"),
       reminderDaysBefore: 14,
-      rooms: {
+      isActive: true,
+    },
+  });
+  await prisma.contractRoom.create({ data: { contractId: c1.id, roomId: amphi1.id } });
+
+  await prisma.conditionReport.create({
+    data: {
+      facultyId: facTec.id,
+      year: 2026,
+      title: "État annuel du patrimoine FAC-TEC 2026",
+      summary: "Inspection annuelle Bâtiments INFO, MECA & Amphithéâtres.",
+      status: "VALIDATED",
+      totalBudget: 1250000,
+      createdById: uRoomMgr.id,
+      findings: {
         create: [
-          { roomId: roomByCode.get("AMPHI-A")!.id },
-          { roomId: roomByCode.get("C0-AUD")!.id },
-          { roomId: c1102.id },
+          {
+            buildingId: tecBldMeca.bld.id,
+            roomId: mecaTd08.id,
+            title: "Réfection tableau électrique & peinture MECA-TD-08",
+            description: "Mise en conformité sécurité électrique requise.",
+            category: "SAFETY",
+            isMajor: true,
+            priority: "HIGH",
+            estimatedBudget: 1250000,
+          },
         ],
       },
     },
   });
 
-  await prisma.maintenanceContract.create({
-    data: {
-      contractCode: "CTR-2026-SEC2",
-      title: "Contrôle Périodique Sécurité Incendie & Extincteurs",
-      providerName: "SécuriCampus DZ",
-      providerContact: "sav@securicampus.local",
-      frequency: "BIANNUAL",
-      annualCost: 540000,
-      startDate: new Date("2026-01-01T00:00:00Z"),
-      endDate: new Date("2026-12-31T23:59:59Z"),
-      nextInspectionDate: new Date(Date.now() + 45 * 86400000),
-      reminderDaysBefore: 14,
-      rooms: {
-        create: [
-          { roomId: roomByCode.get("AMPHI-B")!.id },
-          { roomId: roomByCode.get("B1-101")!.id },
-        ],
+  // 13. API Clients (R2 Timetable + R6 Events)
+  await prisma.apiClient.createMany({
+    data: [
+      {
+        name: "R2 — Système Gestion Emplois du Temps UBMA",
+        systemCode: "R2",
+        keyHash: hashApiKey(process.env.R2_API_KEY || "patrex-r2-dev-key-2026"),
+        keyPrefix: "patrex-r2",
+        defaultUserId: uDeptInfo.id,
       },
-    },
-  });
-
-  await prisma.contractInspection.create({
-    data: {
-      contractId: contract1.id,
-      roomId: roomByCode.get("AMPHI-A")!.id,
-      inspectedAt: new Date(Date.now() - 2 * 86400000),
-      inspectorName: "M. Sofiane Kaddour",
-      outcome: "PASS",
-      notes: "Nettoyage filtres et contrôle pression gaz réfrigérant OK.",
-      cost: 45000,
-    },
+      {
+        name: "R6 — Plateforme Événements Scientifiques UBMA",
+        systemCode: "R6",
+        keyHash: hashApiKey(process.env.R6_API_KEY || "patrex-r6-dev-key-2026"),
+        keyPrefix: "patrex-r6",
+        defaultUserId: uFaculty.id,
+      },
+    ],
   });
 
   console.log(
-    `[seed] Done! Seeded 2 faculties, 4 buildings, ${rooms.length} rooms, ${reservationsToCreate.length} reservations, ${ticketSpecs.length} tickets, 14 users.`
+    `[seed] Complete! UBMA 8 faculties + Central Rectorate (${allRooms.length} rooms), ${inventoryItemsCreated.length} R7 items, ${resCount} reservations, 10 tickets, 11 role accounts.`
   );
 }
 
-if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith("seed.ts")) {
+const isCli =
+  typeof process !== "undefined" &&
+  process.argv[1] &&
+  process.argv[1].replace(/\\/g, "/").includes("prisma/seed");
+
+if (isCli) {
   runSeed()
-    .catch((err) => {
-      console.error("[seed] Error:", err);
+    .catch((e) => {
+      console.error("[seed] Fatal error:", e);
       process.exit(1);
     })
-    .finally(() => prisma.$disconnect());
+    .finally(async () => {
+      await prisma.$disconnect();
+    });
 }

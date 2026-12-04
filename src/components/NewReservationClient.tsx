@@ -67,12 +67,14 @@ export function NewReservationClient({ user }: { user: SessionUser }) {
 
   const [rooms, setRooms] = useState<RoomOption[]>([]);
   const [roomId, setRoomId] = useState(sp.get("roomId") || "");
-  const [date, setDate] = useState(sp.get("date") || new Date().toISOString().slice(0, 10));
+  const [date, setDate] = useState(
+    sp.get("date") || new Date(Date.now() + 48 * 3600 * 1000).toISOString().slice(0, 10)
+  );
   const [startHHMM, setStartHHMM] = useState(sp.get("start") || "09:00");
   const [endHHMM, setEndHHMM] = useState(sp.get("end") || "11:00");
-  const [usageType, setUsageType] = useState(
-    user.role === "STUDENT" ? "FREE_USE" : "REGULAR_CLASS"
-  );
+  const [usageType, setUsageType] = useState("REGULAR_CLASS");
+  const [isEmd, setIsEmd] = useState(false);
+  const [wheelchairAccessRequired, setWheelchairAccessRequired] = useState(false);
   const [purpose, setPurpose] = useState("");
   const [headcount, setHeadcount] = useState(25);
   const [requiredEquipment, setRequiredEquipment] = useState<string[]>([]);
@@ -122,15 +124,18 @@ export function NewReservationClient({ user }: { user: SessionUser }) {
           endTime,
           purpose,
           usageType,
+          isEmd: isEmd || usageType === "EXAM",
           headcount,
           requiredEquipment,
+          wheelchairAccessRequired,
         }),
       });
       const data = await res.json();
 
       if (!res.ok) {
         const translated = data.messageKey ? t(data.messageKey) : data.error;
-        setErrorMsg(translated || "Error");
+        const prefix = data.ruleId ? `[${data.ruleId}] ` : "";
+        setErrorMsg(`${prefix}${translated || data.error || "Error"}`);
         if (Array.isArray(data.alternatives)) {
           setAlternatives(data.alternatives);
         }
@@ -183,10 +188,15 @@ export function NewReservationClient({ user }: { user: SessionUser }) {
     }
   }
 
-  const usageOptions =
-    user.role === "STUDENT"
-      ? ["FREE_USE"]
-      : ["REGULAR_CLASS", "EXAM", "EVENT", "MEETING", "FREE_USE", "EXTERNAL_RENTAL"];
+  const usageOptions = [
+    "REGULAR_CLASS",
+    "EXAM",
+    "DEFENSE",
+    "EVENT",
+    "MEETING",
+    "FREE_USE",
+    "EXTERNAL_RENTAL",
+  ];
 
   return (
     <div className="max-w-3xl mx-auto space-y-6">
@@ -317,6 +327,26 @@ export function NewReservationClient({ user }: { user: SessionUser }) {
                 ))}
               </select>
             </div>
+          </div>
+
+          <div className="flex flex-wrap gap-6 text-xs text-[#374151]">
+            <label className="inline-flex items-center gap-2 font-semibold cursor-pointer">
+              <input
+                type="checkbox"
+                checked={isEmd || usageType === "EXAM"}
+                disabled={usageType === "EXAM"}
+                onChange={(e) => setIsEmd(e.target.checked)}
+              />
+              Session Examen / EMD (RG-07 — vérifie la capacité d&apos;examen 50%)
+            </label>
+            <label className="inline-flex items-center gap-2 font-semibold cursor-pointer">
+              <input
+                type="checkbox"
+                checked={wheelchairAccessRequired}
+                onChange={(e) => setWheelchairAccessRequired(e.target.checked)}
+              />
+              Accès PMR / Fauteuil requis (RG-06)
+            </label>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">

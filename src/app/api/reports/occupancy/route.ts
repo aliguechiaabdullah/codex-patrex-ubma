@@ -73,7 +73,10 @@ export async function GET(req: NextRequest) {
       month: dashboard.range.month,
       buildingId,
       facultyId:
-        user.role === "FACULTY" || user.role === "ATS_STAFF"
+        user.role === "FACULTY" ||
+        user.role === "FACULTY_ROOM_MANAGER" ||
+        user.role === "MAINTENANCE_MANAGER" ||
+        user.role === "ATS_STAFF"
           ? user.facultyId || "__none__"
           : facultyId,
       responsibleUnitId: user.role === "DEPT_HEAD" ? user.unitId || "__none__" : null,

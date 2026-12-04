@@ -58,6 +58,15 @@ interface PropertyResponse {
       }>;
     }>;
   }>;
+  centralBuildings?: Array<{
+    id: string;
+    code: string;
+    name: string;
+    nameEn: string;
+    nameAr: string;
+    constructionYear: number;
+    totalAreaSqm: number;
+  }>;
   plans: Array<{
     id: string;
     title: string;

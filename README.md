@@ -1,86 +1,62 @@
-# Patrex (UBMA R13 Platform) — Room Allocation, Booking, Maintenance & Campus Property
+# UBMA · Patrex (R13 v2.0)
 
-Patrex is Université Badji Mokhtar–Annaba (UBMA)'s campus operations platform for managing room allocations, reservations, priority conflicts, live occupancy, fault maintenance workflows, campus property, and external timetable/event integrations (R2 / R6).
+**Université Badji Mokhtar – Annaba · Gestion du Patrimoine, des Affectations Semestrielles, de l'Occupation et de la Maintenance des Salles**
 
----
-
-## Patrex Governance Policy vs. Original R13 Hackathon Rules
-
-This implementation enforces the **UBMA Patrex Operations Policy**, which supersedes several broader assumptions from the original R13 hackathon specification:
-
-1. **Room Allocation Separated from Room Booking**:
-   - **Allocation** (*"Which department manages this room?"*): Every room belongs to a `Faculty` and is either unallocated (`responsibleUnitId = null`) or assigned to a single `DEPARTMENT` within that same faculty. Cross-faculty allocation is blocked. Unallocated rooms cannot be requested in the normal booking flow because no department head exists to review them. Reallocation/deallocation is auditable (`room_allocation_histories`) and blocked whenever pending requests or future confirmed bookings exist.
-   - **Booking** (*"Who can use this room at this date and time?"*): Requests target an allocated room's time slot and are reviewed solely by that room's assigned department head.
-2. **Faculty (`FACULTY` / N2) Is Strictly Allocation + Read-Only Faculty Oversight**:
-   - *Original R13 hackathon*: Faculty acted as cross-department arbitrator and could create/confirm/refuse bookings.
-   - *Current Patrex policy*: Faculty allocates/deallocates rooms within its own faculty and inspects rooms/bookings/statuses read-only within its own faculty. Faculty cannot create, confirm, refuse, cancel, or arbitrate bookings.
-3. **Department Head (`DEPT_HEAD` / N1) Owns Assigned Room Decisions & Priority Conflict Review**:
-   - *Original R13 hackathon*: Cross-department conflicts escalated to Faculty/Rectorate.
-   - *Current Patrex policy*: Higher-priority conflicts on an allocated room are flagged directly for **that room's assigned department head** (never silently cancelling confirmed bookings and never escalating to Faculty or Rectorate). Department heads see and decide requests only for rooms assigned to their department.
-4. **No Auto-Approval or API Bypass on Request Creation**:
-   - *Original R13 hackathon*: Regular classes and API requests could auto-confirm immediately based on `SystemSettings.autoApproveUsageTypes`.
-   - *Current Patrex policy*: Every booking request created via the UI, recurring series, or R2/R6 API starts strictly in `REQUESTED` status until approved by the assigned room's department head.
-5. **Rectorate (`RECTORATE` / N3) Is Strictly Read-Only Aggregate Analytics**:
-   - *Original R13 hackathon*: Rectorate had super-admin permissions including editing priority settings, approving bookings, and managing maintenance/property.
-   - *Current Patrex policy*: Rectorate has a strictly read-only aggregate analytics dashboard (occupancy by faculty/building, usage trends, maintenance counts) with zero individual bookings, zero requester identities, zero create/update/delete permissions, and no access to priority settings or management pages.
-6. **ATS (`ATS_STAFF`) Scoped to Maintenance Only**:
-   - ATS handles maintenance tickets, preventive contracts, property condition/plans, and scheduling within its faculty scope. Maintenance windows flag affected reservations, while ATS cannot approve, refuse, or cancel bookings.
+Migration complète de Patrex vers le cahier des charges **CDC Hackathon R13 v2.0** (`CDC_Hackathon_R13_Patrimoine_et_occupation_des_salles_V2.0.pdf`, pages 1–17).
 
 ---
 
-## Brand, Languages & Features
+## Avis d'Intégrité & Périmètre des Données
 
-- **Official UBMA Brand**: Branded exclusively with the official Université Badji Mokhtar–Annaba (UBMA) emblem (`public/brand/ubma-logo.png`, documented from UBMA's official emblem on `univ-annaba.dz` / Wikimedia Commons UBMA coat of arms) and UBMA-derived red (`#B91C1C`) & emerald (`#047857`) institutional palette over high-contrast slate neutrals.
-- **Trilingual RTL UI**: French (default), English, and full RTL Arabic (`FR / EN / AR`) with persistent language switching across all screens, tables, dialogs, and calendars.
-- **Role-Tailored Workspaces**:
-  - **Faculty (N2)**: Faculty Room Allocation & Read-Only Booking Overview.
-  - **Department Head (N1)**: My Department's Rooms, Pending Requests & Flagged Conflicts.
-  - **Teacher / Student**: Eligible Room Availability Search & My Requests.
-  - **ATS Staff**: Scoped Maintenance Queue, R7 Quote Mock & Preventive Contracts.
-  - **Rectorate (N3)**: Read-Only Aggregate University Analytics Dashboard.
-- **Database Concurrency Protection**: Half-open `[start_time, end_time)` PostgreSQL `btree_gist` exclusion constraint (`reservations_no_overlap_confirmed`) + per-room transactional advisory locks.
+1. **Contrat API Externe Provisoire (M6 / AP-01..AP-04)** : Le fichier OpenAPI partagé officiel des organisateurs (R2 / R6 / R13) n'étant pas présent dans le dépôt ou l'environnement local, tous les endpoints `/api/v1/*` et `/api/v1/openapi.json` sont explicitement marqués **`PROVISIONAL`** jusqu'à réception du contrat officiel.
+2. **Référentiel UBMA vs Jeu de Développement** :
+   - Les noms officiels de l'université et des 8 facultés (+ départements de la Faculté de Technologie) proviennent des pages publiques UBMA (`https://www.univ-annaba.dz/nos-facultes/` et `https://factec.univ-annaba.dz`), stockés hors ligne dans [ubma-reference.json](file:///C:/Users/AUVIGHA%20TECH/Desktop/codex-patrex-ubma/prisma/ubma-reference.json).
+   - Les bâtiments, locaux, numéros R7, réservations, calendriers et comptes de test générés par [seed.ts](file:///C:/Users/AUVIGHA%20TECH/Desktop/codex-patrex-ubma/prisma/seed.ts) sont des fixtures synthétiques de développement clairement séparées du référentiel officiel.
 
 ---
 
-## Quick Start (One-Command Local Dev)
+## Évolutions Majeures R13 v2.0 (vs Règles Antérieures)
 
-Requires **Node.js 20+**. No external PostgreSQL or Docker installation is required for local dev (`scripts/start-local.mjs` starts embedded PostgreSQL 19 + local SMTP mail catcher on ports `1025`/`8025`, runs migrations, seeds if empty, and starts Next.js):
+Consultez [r13-v2-gap-analysis.md](file:///C:/Users/AUVIGHA%20TECH/Desktop/codex-patrex-ubma/docs/r13-v2-gap-analysis.md) pour la matrice d'audit complète. En synthèse :
+
+- **Gouvernance à 2 Niveaux (`RG-01`)** : Les facultés possèdent leurs locaux (`ownerScope = FACULTY`) et le Rectorat possède directement les salles centrales (`ownerScope = RECTORATE`, `facultyId = null`).
+- **Affectations Semestrielles & Partage (`RG-02`, `M2 / W1`)** : L'affectation à un département est temporaire par semestre (`DRAFT` → `PUBLISHED`), copiable du semestre précédent, avec créneaux hebdomadaires partagés sur amphithéâtres (`SharedAllocationSlot`) et analyse d'impact avant publication par **N2**.
+- **Routage Dynamique & Anti Auto-Validation (`RG-03`, `RG-09`)** :
+  - `RECTORATE (N3)` valide les salles centrales ; `DEPT_HEAD (N1)` valide les salles/créneaux affectés ; `FACULTY_ROOM_MANAGER (A3)` valide les salles non affectées du pool facultaire.
+  - Les étudiants (`STUDENT A1`) consultent le planning public anonyme (`/calendar`, `/public-calendar`) et signalent les pannes sans droit de réservation.
+  - Aucun acteur (même N1/N2/N3) ne peut approuver ou arbitrer sa propre demande.
+- **Découpage A3** : Rôles distincts `FACULTY_ROOM_MANAGER`, `MAINTENANCE_MANAGER` et `MAINTENANCE_AGENT` (remplaçant le rôle unique hérité `ATS_STAFF`).
+- **Moteur Unifié (`RG-04..RG-10`)** : Horaires bâtiments Dim–Jeu `07:30–18:30` (Ven/Sam fermés, `Africa/Algiers`), jours fériés/vacances + dérogations N2 auditées, horaires Ramadan, compatibilité type salle/usage, capacité examen EMD `floor(0.5 × normale)`, priorité dynamique en session d'examens (`EXAM > REGULAR_CLASS`) + arbitrage inter-départements N2, et délai `24h–90j` pour demandes manuelles (exception clé API `R2/R6`).
+- **Réservé vs Réel (`RG-11`, `CA-04`)** : Import présence R2 + auto-déclaration post-séance (`USED` / `NOT_USED` / `UNKNOWN`).
+- **Maintenance SLA & Escalades (`RG-12..14`, `M5`)** : Tickets liés au mobilier R7 (`InventoryItem` + mouvements atomiques `RG-15`), flag bloquant/non-bloquant + webhook `AP-04`, alerte panne récurrente à la **3e panne en 30 jours**, SLA `24h/72h/7j`, et escalades N1/N2 via horloge démo.
+- **Exports & Tableaux de Bord** : Documents `D-01..D-05` PDF/CSV et vues `TB-01..TB-04` (incluant réconciliation des 8 facultés + salles centrales).
+
+---
+
+## Démarrage Rapide & Commandes
 
 ```bash
-cp .env.example .env
-npm install --legacy-peer-deps
-npm run dev:local
+npm install
+npm run dev:local     # Démarre PostgreSQL embarqué (:5432), MailCatcher (:1025/:8025), migrations + Next.js (:3000)
+npm run db:seed       # Injecte le jeu R13 v2.0 (8 facultés UBMA, 54 salles, 300 articles R7, 150 résa, 10 tickets, 11 comptes)
+npm run typecheck     # Vérification TypeScript
+npm run lint          # Linter ESLint
+npm test              # Suite complète Vitest (patrex.integration, analytics, r13-v2)
+npm run client:r2r6   # Démonstration CLI API provisoire R2/R6
 ```
 
-- **App URL**: `http://localhost:3000`
-- **Local Mail Catcher UI**: `http://localhost:8025`
+## Comptes de Démonstration (`Patrex2026!`)
 
----
-
-## Demo Credentials (Development Only)
-
-Password for all demo accounts: **`Patrex2026!`**
-
-| Role | Email | Scope |
+| Profil | Rôle Prisma | E-mail |
 |---|---|---|
-| Faculty A (N2) | `faculty@patrex.local` | Faculty of Engineering (`FAC-SI`) room allocations & read-only overview |
-| Faculty B (N2) | `faculty.b@patrex.local` | Faculty of Sciences (`FAC-SCI`) room allocations & read-only overview |
-| Dept. Head CS (N1) | `dept.info@patrex.local` | `DEPT-INFO` rooms & booking approvals/arbitration |
-| Dept. Head Mech (N1) | `dept.meca@patrex.local` | `DEPT-MECA` rooms & booking approvals/arbitration |
-| Dept. Head Math (N1) | `dept.math@patrex.local` | `DEPT-MATH` (`FAC-SCI`) rooms & booking approvals/arbitration |
-| Teacher (CS) | `teacher@patrex.local` | Request eligible allocated rooms, fault reporting |
-| Teacher (Math) | `teacher.math@patrex.local` | Request eligible allocated rooms (`FAC-SCI`), fault reporting |
-| Student | `student@patrex.local` | Request free-use eligible allocated rooms, fault reporting |
-| ATS Staff (Fac. SI) | `ats@patrex.local` | Maintenance, contracts & property (`FAC-SI`) |
-| ATS Staff (Fac. Sci) | `ats.b@patrex.local` | Maintenance, contracts & property (`FAC-SCI`) |
-| Rectorate (N3) | `rectorate@patrex.local` | Strictly read-only aggregate campus analytics |
-| Lab Director | `lab.dir@patrex.local` | `LAB-IA` read/ops scope |
-
----
-
-## Useful Commands
-
-- `npm run db:reset` — Reset & re-seed the development database
-- `npm test` — Run automated Vitest policy, allocation, RBAC & PostgreSQL concurrency tests
-- `npm run lint && npm run typecheck && npm run build` — Lint, typecheck, and build verification
-- `npm run client:r2r6` — Run the R2/R6 integration client against `/api/v1/*`
+| Rectorat / VR (N3) | `RECTORATE` | `rectorate@patrex.local` |
+| Doyen / SG FAC-TEC (N2) | `FACULTY` | `faculty@patrex.local` |
+| Gestionnaire Salles (A3) | `FACULTY_ROOM_MANAGER` | `room.mgr@patrex.local` |
+| Resp. Maintenance (A3) | `MAINTENANCE_MANAGER` | `maint.mgr@patrex.local` |
+| Agent Maintenance (A3) | `MAINTENANCE_AGENT` | `maint.agent@patrex.local` |
+| Chef Dépt INFO (N1) | `DEPT_HEAD` | `dept.info@patrex.local` |
+| Chef Dépt MECA (N1) | `DEPT_HEAD` | `dept.meca@patrex.local` |
+| Directeur Labo LRI (N4) | `LAB_DIRECTOR` | `lab.dir@patrex.local` |
+| Enseignant INFO (A2) | `TEACHER` | `teacher@patrex.local` |
+| Enseignante MECA (A2) | `TEACHER` | `teacher2@patrex.local` |
+| Étudiant Public (A1) | `STUDENT` | `student@patrex.local` |

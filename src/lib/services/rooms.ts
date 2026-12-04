@@ -3,6 +3,13 @@ import { canAllocateRoom, type SessionUser } from "../permissions";
 import { emitPatrexEvent } from "../events";
 
 /**
+ * Exam capacity rule (M1): defaults to 50% of nominal capacity rounded down via Math.floor.
+ */
+export function computeExamCapacity(normalCapacity: number): number {
+  return Math.max(1, Math.floor(Math.max(1, normalCapacity) * 0.5));
+}
+
+/**
  * Capacity-fit ranking for room search (SA-03) and alternative room proposals (RE-03):
  * 1. Rooms that fit within normalCapacity are preferred over rooms that only fit under maxCapacity.
  * 2. Among normalCapacity fits, prefer the fewest spare seats (normalCapacity - headcount).

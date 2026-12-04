@@ -1,40 +1,43 @@
-# Patrex — 7-Minute Jury Demo Script
+# Scénario de Démonstration CDC R13 v2.0 (12 Minutes)
 
-**Default Demo Password (Dev Only)**: `Patrex2026!`
+Ce guide suit les étapes des pages 16–17 de `CDC_Hackathon_R13_Patrimoine_et_occupation_des_salles_V2.0.pdf` sur l'environnement local UBMA Patrex.
 
-## Minute 0–1: Sign-in, Brand & Trilingual RTL Switch
-1. Open `http://localhost:3000/login` (French default). Point out the geometric floor-plan **Patrex** logo.
-2. Switch language `FR → EN → AR` to show instant RTL layout without losing context, then switch back to `FR`.
-3. Sign in as **Teacher** (`teacher@patrex.local`).
+## 0. Préparation (`0:00 – 0:30`)
+1. Lancer `npm run dev:local` (PostgreSQL `:5432`, MailCatcher `:1025` / Web UI `http://localhost:8025`, App `http://localhost:3000`).
+2. Vérifier le jeu R13 v2.0 via `npm run db:seed` (54 salles sur 8 facultés + central, 300 articles R7, 150 réservations, 10 tickets dont 1 SLA dépassé et 2 pannes récentes sur `INFO-TD-02`, 11 comptes distincts).
 
-## Minute 1–2: Room Search & Booking Confirmation (M1 + M2)
-1. Go to **Salles** (`/rooms`). Filter: `Min Capacity = 40`, Equipment `Vidéoprojecteur`, Date = tomorrow, `09:00–11:00`, check **Disponibles sur le créneau**.
-2. Click **Réserver cette salle** on `A1-101` (`REGULAR_CLASS`, 40 people) and submit.
-3. Because `REGULAR_CLASS` is auto-approved (configurable by Rectorate), it immediately confirms and generates a **QR Access Pass**.
+## 1. Gouvernance M1 + M2 Affectations & Partage d'Amphi (`0:30 – 3:00`)
+- **Connexion N3 (`rectorate@patrex.local`)** :
+  - Ouvrir **Tableau de bord (`TB-04`)** : montrer la réconciliation exacte des **8 facultés UBMA** + **2 salles centrales (`RECT-AUD-01`, `RECT-VIS-01`)**.
+  - Ouvrir **Paramètres (`/settings`)** : vérifier les règles globales configurables par N3 (Dim–Jeu `07:30–18:30`, Ven/Sam fermés, délai `24h–90j`, SLA `24h/72h/7j`, ordre de priorité examens, webhook `AP-04`).
+- **Connexion A3 Salles (`room.mgr@patrex.local`) → N2 (`faculty@patrex.local`)** :
+  - Ouvrir `/inventory` : rechercher un bien `R7-INV-2026-0001`, exécuter un transfert atomique entre deux salles avec motif (`RG-15`/`RG-16`) et télécharger l'export **`D-03 CSV/PDF`**.
+  - Ouvrir `/allocations` (`W1`) : copier `2026-S1` vers `2026-S2`, inspecter les créneaux hebdomadaires partagés sur `AMPHI-1` (INFO Dim/Mar, MECA Lun/Mer), cliquer **Prévisualiser les conflits**, puis se connecter en **N2 (`faculty@patrex.local`)** pour **Valider & Publier** et exporter **`D-05 PDF/CSV`**.
 
-## Minute 2–3: Student Conflict & 3+ Compatible Alternatives (M2)
-1. Sign out and sign in as **Student** (`student@patrex.local`).
-2. Try to book `A1-101` tomorrow `09:00–11:00` as `FREE_USE` (30 people, projector).
-3. Show the **409 Conflict** banner listing **3+ compatible alternatives** (`A1-102`, `A1-103`, `A1-104`, or another time slot). Click **Choisir cette alternative**, verify live recheck (`Créneau libre`), and submit.
+## 2. Moteur de Règles M3 + W4 Série R2 (`3:00 – 6:00`)
+- **Connexion Enseignant (`teacher@patrex.local`) → `/reservations/new`** :
+  - Démontrer les blocages explicites avec ID de règle :
+    - Vendredi ou après `18h30` → **`RG-05`**.
+    - Effectif `25` en mode `EXAM / EMD` sur `INFO-TD-01` (capacité EMD `20`) → **`RG-07`**.
+    - Jour férié `HOL-FIXED-DEMO` → **`RG-04`**, puis accorder une dérogation N2 dans `/settings` (compte `faculty@patrex.local`) et valider la soutenance.
+    - En période d'examens (`EXAM-S1-2026`), déposer une demande `EXAM` sur un créneau `MECA` confirmé → arbitrage routé exclusivement vers **N2 Faculté (`N2_CROSS_DEPT`, `RG-08`)**.
+- **Client externe R2 (`npm run client:r2r6` / `/integrations`)** :
+  - Exécuter `AP-01` (`/api/v1/rooms`), `AP-02` (`/api/v1/rooms/availability`), `AP-03` série hebdomadaire (`POST /api/v1/reservations/series`) sautant les jours fériés sans rollback, et rejouer la même `Idempotency-Key` (0 doublon).
 
-## Minute 3–4: Priority Arbitration & Live Cross-Session Calendar (M2 + M3)
-1. Open a **second browser window/tab** on `/calendar` (Week view) showing `Temps réel actif (SSE)`.
-2. Sign in as **Teacher** (`teacher@patrex.local`) in window 1 and request an **EXAM** in `C1-201` tomorrow `10:00–12:00` (which overlaps a seeded confirmed `MEETING` from Mechanical Engineering).
-3. Show that it does **not** silently cancel the meeting — it starts **Faculty Arbitration**.
-4. Sign in as **Faculty** (`faculty@patrex.local`), open **Arbitrage** (`/arbitration`), and click **Approuver le déplacement**.
-5. Point to window 2's `/calendar`: the confirmed exam appears automatically without refreshing, and the displaced meeting owner receives an in-app notification + captured email in `http://localhost:8025`!
+## 3. Vue Publique A1, Temps Réel & Usage Réel vs Réservé (`6:00 – 8:00`)
+- **Vue Étudiant A1 (`student@patrex.local`) & `/public-calendar`** :
+  - Confirmer qu'aucun bouton de réservation n'apparaît (`RG-09`) et que la grille publique n'affiche aucune donnée personnelle.
+- **Calendrier Temps Réel SSE (`/calendar`) & RG-11** :
+  - Ouvrir deux fenêtres (Demandeur + `dept.info@patrex.local`), confirmer une demande et observer la synchronisation SSE instantanée.
+  - Utiliser l'auto-déclaration post-séance (`Utilisée` / `Non utilisée`) et consulter l'écart **Réservé vs Réel** dans `/reports` + export **`D-04 PDF/CSV`**.
 
-## Minute 4–5: Mobile 360px Fault Report & ATS Scheduling (M4)
-1. Resize browser to **360px** mobile width, sign in as **Student** (`student@patrex.local`), open `/maintenance/report`.
-2. Select room `A1-102`, enter "Climatiseur en panne", attach a photo, set urgency `HIGH`, and submit -> show instant ticket receipt (`TCK-2026-...`).
-3. Sign in as **ATS Staff** (`ats@patrex.local`), open the ticket, schedule a repair window overlapping an existing booking, assign provider + quote. Show the blocked window, flagged affected reservation, notification, and suggested alternatives.
+## 4. Maintenance M5 : Panne Récurrente, Intervention Bloquante & Horloge Démo (`8:00 – 10:30`)
+- **Signalement A1 (`student@patrex.local`) → `/maintenance/report`** :
+  - Déclarer une 3e panne sur `INFO-TD-02` (qui cumule déjà 2 pannes sur 30j) → badge immédiat **`Panne récurrente (3e/30j)`** et notification envoyée au Resp. Maintenance et au N2 (`MA-05`, `RG-13`).
+- **Qualification & Planification (`maint.mgr@patrex.local` → `TB-02`)** :
+  - Vérifier le ticket SLA dépassé (`TCK-2026-OVERDUE`) affiché en haut de la file.
+  - Planifier une intervention **bloquante** (`isBlocking = true`) : alerte sur les réservations chevauchées avec `3` alternatives compatibles et envoi webhook `AP-04`.
+  - Avancer l'**Horloge Démo** (`+25h`, puis `+25h`) : observer les escalades Niveau 1 (`MAINTENANCE_MANAGER`) et Niveau 2 (`MAINTENANCE_MANAGER` + `FACULTY N2`) dans `/notifications` et MailCatcher (`http://localhost:8025`).
 
-## Minute 5–6: R2 / R6 External Integration API (M5)
-1. Open **Intégrations R2/R6** (`/integrations`) or run `npm run client:r2r6`.
-2. Query `GET /api/v1/rooms/availability` on `C1-102` (returns `MAINTENANCE`) and create an `R6` event on `AMPHI-B` idempotently. Show the new event immediately on `/calendar`.
-
-## Minute 6–7: Bonus Modules & Trilingual Arabic RTL (M6–M9)
-1. **Recurrence & QR (M6)**: Show `/reservations/recurrence` partial-success preview and `/verify/[token]` live QR validation.
-2. **Reports (M7)**: Open `/reports`, show real DB occupancy & peak hours, export CSV and Arabic PDF (`?locale=ar`).
-3. **Property & Contracts (M8–M9)**: Show `/property` hierarchy + PDF plan download, `/contracts` due inspection reminders & cumulative room costs, and the **Local R7 Budget Mock** decision on a maintenance ticket.
-4. Switch to **Arabic (`AR`)** on `/rooms`, `/calendar`, and `/maintenance/report` to verify crisp RTL layout!
+## 5. Synthèse Décisionnelle & Exports M8/M9 (`10:30 – 12:00`)
+- Parcourir `D-01` Fiche salle PDF et `D-02` Planning hebdo PDF depuis `/rooms/[id]`, `D-03` Inventaire, `D-04` Mensuel réservé vs réel, `D-05` Affectations semestrielles, et valider la version **Arabe RTL (`AR`)** + mobile `360px`.

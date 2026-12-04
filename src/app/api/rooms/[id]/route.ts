@@ -5,12 +5,15 @@ import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import {
   canAllocateRoom,
+  canApproveReservation,
   canEditRoomDetails,
+  canManageRoomRegister,
   canReadReservation,
   canRequestUsageType,
   canViewMaintenanceCosts,
-  isWithinAtsScope,
+  isWithinMaintenanceScope,
 } from "@/lib/permissions";
+import { computeExamCapacity } from "@/lib/services/rooms";
 
 export async function GET(
   _req: NextRequest,
@@ -19,24 +22,32 @@ export async function GET(
   const user = await getSessionUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  if (user.role === "RECTORATE") {
-    return NextResponse.json(
-      { error: "Forbidden: Rectorate cannot open individual rooms or booking identities" },
-      { status: 403 }
-    );
-  }
-
   const { id } = await context.params;
   const room = await prisma.room.findUnique({
     where: { id },
     include: {
       faculty: { include: { university: true } },
-      building: { include: { faculty: { include: { university: true } } } },
+      building: {
+        include: {
+          faculty: { include: { university: true } },
+          openingSchedules: { orderBy: { dayOfWeek: "asc" } },
+        },
+      },
       block: true,
       floor: true,
       responsibleUnit: true,
       responsibleStaff: { select: { id: true, fullName: true, email: true, role: true } },
       plans: true,
+      inventoryItems: { orderBy: { inventoryCode: "asc" } },
+      semesterAllocations: {
+        include: {
+          semester: true,
+          assignedUnit: true,
+          sharedSlots: { include: { unit: true }, orderBy: [{ dayOfWeek: "asc" }, { startTime: "asc" }] },
+        },
+        orderBy: { createdAt: "desc" },
+        take: 4,
+      },
       allocationHistories: {
         include: {
           fromUnit: { select: { id: true, code: true, name: true, nameEn: true, nameAr: true } },
@@ -55,11 +66,12 @@ export async function GET(
           requester: { select: { id: true, fullName: true, role: true } },
         },
         orderBy: { startTime: "asc" },
-        take: 30,
+        take: 40,
       },
       maintenanceTickets: {
         include: {
           reporter: { select: { id: true, fullName: true } },
+          assignedAgent: { select: { id: true, fullName: true } },
         },
         orderBy: { createdAt: "desc" },
         take: 20,
@@ -69,23 +81,38 @@ export async function GET(
 
   if (!room) return NextResponse.json({ error: "Room not found" }, { status: 404 });
 
-  // Faculty & ATS scope boundary checks on room detail
-  if (user.role === "FACULTY" && room.facultyId !== user.facultyId) {
+  if (
+    user.role === "RECTORATE" &&
+    room.ownerScope !== "RECTORATE"
+  ) {
+    // Rectorate sees structural asset details without private pending requester identity details
+  } else if (
+    (user.role === "FACULTY" || user.role === "FACULTY_ROOM_MANAGER") &&
+    room.ownerScope !== "RECTORATE" &&
+    room.facultyId !== user.facultyId
+  ) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-  }
-  if (user.role === "ATS_STAFF" && !isWithinAtsScope(user, room)) {
+  } else if (
+    (user.role === "MAINTENANCE_MANAGER" ||
+      user.role === "MAINTENANCE_AGENT" ||
+      user.role === "ATS_STAFF") &&
+    !isWithinMaintenanceScope(user, room)
+  ) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
-  // Filter reservations strictly by read access so unauthorized dept heads NEVER see pending requests!
   const visibleReservations = room.reservations
     .filter((r) => canReadReservation(user, { requesterId: r.requesterId, status: r.status, room }))
     .map((r) => r);
 
   const showCosts = canViewMaintenanceCosts(user, room);
   const canReadMaintenanceList =
+    user.role === "MAINTENANCE_MANAGER" ||
+    user.role === "MAINTENANCE_AGENT" ||
     user.role === "ATS_STAFF" ||
     user.role === "FACULTY" ||
+    user.role === "FACULTY_ROOM_MANAGER" ||
+    user.role === "RECTORATE" ||
     (user.role === "DEPT_HEAD" && room.responsibleUnitId === user.unitId) ||
     (user.role === "LAB_DIRECTOR" && room.responsibleUnitId === user.unitId);
 
@@ -100,18 +127,15 @@ export async function GET(
   }));
 
   const canAlloc = canAllocateRoom(user, room).allowed;
-  const facultyDepartments = canAlloc
-    ? await prisma.organizationalUnit.findMany({
-        where: { facultyId: room.facultyId, type: "DEPARTMENT" },
-        orderBy: { code: "asc" },
-      })
-    : [];
+  const facultyDepartments =
+    canAlloc && room.facultyId
+      ? await prisma.organizationalUnit.findMany({
+          where: { facultyId: room.facultyId, type: "DEPARTMENT" },
+          orderBy: { code: "asc" },
+        })
+      : [];
 
-  const canBook = canRequestUsageType(
-    user,
-    user.role === "STUDENT" ? "FREE_USE" : "REGULAR_CLASS",
-    room
-  ).allowed;
+  const canBook = canRequestUsageType(user, "REGULAR_CLASS", room).allowed;
 
   return NextResponse.json({
     room: {
@@ -120,6 +144,8 @@ export async function GET(
       maintenanceTickets,
       canViewCosts: showCosts,
       canEdit: canEditRoomDetails(user, room),
+      canManageRegister: canManageRoomRegister(user, room),
+      canApprove: canApproveReservation(user, room),
       canAllocate: canAlloc,
       canBook,
       facultyDepartments,
@@ -134,6 +160,7 @@ const updateRoomSchema = z.object({
   type: z.nativeEnum(RoomType).optional(),
   normalCapacity: z.number().int().min(1).optional(),
   maxCapacity: z.number().int().min(1).optional(),
+  examCapacity: z.number().int().min(1).optional(),
   facilities: z.array(z.string()).optional(),
   wheelchairAccess: z.boolean().optional(),
   freeUseEligible: z.boolean().optional(),
@@ -165,18 +192,22 @@ export async function PATCH(
     return NextResponse.json({ error: "Invalid update payload" }, { status: 400 });
   }
 
-  // Dept heads cannot put a room directly into MAINTENANCE or touch allocation/faculty fields
   const data = { ...parsed.data };
   if (user.role === "DEPT_HEAD") {
     delete data.condition;
     delete data.areaSqm;
     delete data.estimatedValue;
+    delete data.examCapacity;
+    delete data.normalCapacity;
+    delete data.maxCapacity;
     if (data.status === "MAINTENANCE") {
       return NextResponse.json(
-        { error: "Only ATS staff can place a room into maintenance status" },
+        { error: "Only maintenance managers/agents can place a room into maintenance status" },
         { status: 403 }
       );
     }
+  } else if (data.normalCapacity !== undefined && data.examCapacity === undefined) {
+    data.examCapacity = computeExamCapacity(data.normalCapacity);
   }
 
   const updated = await prisma.room.update({

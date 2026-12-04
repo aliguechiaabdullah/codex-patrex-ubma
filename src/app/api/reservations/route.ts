@@ -3,19 +3,16 @@ import { z } from "zod";
 import { UsageType } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
-import { canApproveReservation, canArbitrateReservation } from "@/lib/permissions";
+import {
+  canActAsResolvedRoomManager,
+  canArbitrateReservation,
+} from "@/lib/permissions";
+import { resolveEffectiveRoomManager } from "@/lib/services/allocations";
 import { createReservation } from "@/lib/services/reservations";
 
 export async function GET(req: NextRequest) {
   const user = await getSessionUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-
-  if (user.role === "RECTORATE") {
-    return NextResponse.json(
-      { error: "Forbidden: Rectorate cannot access individual bookings or requester identities" },
-      { status: 403 }
-    );
-  }
 
   const scope = req.nextUrl.searchParams.get("scope") || "mine";
 
@@ -35,9 +32,6 @@ export async function GET(req: NextRequest) {
   };
 
   if (scope === "mine") {
-    if (user.role === "FACULTY" || user.role === "ATS_STAFF") {
-      return NextResponse.json({ reservations: [] });
-    }
     const reservations = await prisma.reservation.findMany({
       where: { requesterId: user.id },
       include,
@@ -47,44 +41,82 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ reservations });
   }
 
+  // RG-03 Approvals Queue: DEPT_HEAD (assigned rooms/shared slots), FACULTY_ROOM_MANAGER (unassigned faculty rooms/slots), RECTORATE (central rooms)
   if (scope === "approvals") {
-    if (user.role !== "DEPT_HEAD") {
+    if (
+      user.role !== "DEPT_HEAD" &&
+      user.role !== "FACULTY_ROOM_MANAGER" &&
+      user.role !== "RECTORATE"
+    ) {
       return NextResponse.json(
-        { error: "Forbidden: only department heads can review pending room requests" },
+        { error: "Forbidden: role does not validate reservations" },
         { status: 403 }
       );
     }
-    const requested = await prisma.reservation.findMany({
+
+    const candidates = await prisma.reservation.findMany({
       where: {
         status: "REQUESTED",
         arbitrationRequired: false,
-        room: { responsibleUnitId: user.unitId || "__none__" },
+        requesterId: { not: user.id },
+        ...(user.role === "RECTORATE"
+          ? { room: { ownerScope: "RECTORATE" } }
+          : user.facultyId
+            ? { room: { facultyId: user.facultyId, ownerScope: "FACULTY" } }
+            : {}),
       },
       include,
       orderBy: { startTime: "asc" },
+      take: 120,
     });
-    const scoped = requested.filter((r) => canApproveReservation(user, r.room));
-    return NextResponse.json({ reservations: scoped });
+
+    const filtered = [];
+    for (const r of candidates) {
+      const mgr = await resolveEffectiveRoomManager({
+        roomId: r.roomId,
+        facultyId: r.room.facultyId,
+        ownerScope: r.room.ownerScope,
+        responsibleUnitId: r.room.responsibleUnitId,
+        start: r.startTime,
+        end: r.endTime,
+      });
+      const check = canActAsResolvedRoomManager(user, mgr, r.requesterId);
+      if (check.allowed) filtered.push(r);
+    }
+
+    return NextResponse.json({ reservations: filtered });
   }
 
+  // RG-08 Arbitration Queue: FACULTY (N2 cross-dept disputes) + DEPT_HEAD / FACULTY_ROOM_MANAGER / RECTORATE
   if (scope === "arbitration") {
-    if (user.role !== "DEPT_HEAD") {
+    if (
+      user.role !== "DEPT_HEAD" &&
+      user.role !== "FACULTY_ROOM_MANAGER" &&
+      user.role !== "FACULTY" &&
+      user.role !== "RECTORATE"
+    ) {
       return NextResponse.json(
-        { error: "Forbidden: only the assigned department head can arbitrate room priority conflicts" },
+        { error: "Forbidden: role cannot arbitrate conflicts" },
         { status: 403 }
       );
     }
+
     const pendingArb = await prisma.reservation.findMany({
       where: {
         arbitrationRequired: true,
         arbitrationStatus: "PENDING",
-        room: { responsibleUnitId: user.unitId || "__none__" },
+        ...(user.role === "RECTORATE"
+          ? { room: { ownerScope: "RECTORATE" } }
+          : user.facultyId
+            ? { room: { facultyId: user.facultyId, ownerScope: "FACULTY" } }
+            : {}),
       },
       include,
       orderBy: { createdAt: "desc" },
     });
+
     const scoped = pendingArb.filter((r) =>
-      canArbitrateReservation(user, r.arbitrationScope, r.room)
+      canArbitrateReservation(user, r.arbitrationScope, r.room, r.requesterId)
     );
     const targetIds = scoped
       .map((r) => r.arbitrationTargetId)
@@ -98,6 +130,7 @@ export async function GET(req: NextRequest) {
         })
       : [];
     const targetMap = new Map(targets.map((t) => [t.id, t]));
+
     return NextResponse.json({
       reservations: scoped.map((r) => ({
         ...r,
@@ -106,8 +139,19 @@ export async function GET(req: NextRequest) {
     });
   }
 
-  // Faculty read-only overview or scoped listings
-  if (user.role === "FACULTY") {
+  if (user.role === "RECTORATE") {
+    const reservations = await prisma.reservation.findMany({
+      where: {
+        OR: [{ room: { ownerScope: "RECTORATE" } }, { requesterId: user.id }],
+      },
+      include,
+      orderBy: { startTime: "desc" },
+      take: 150,
+    });
+    return NextResponse.json({ reservations });
+  }
+
+  if (user.role === "FACULTY" || user.role === "FACULTY_ROOM_MANAGER") {
     const reservations = await prisma.reservation.findMany({
       where: { room: { facultyId: user.facultyId || "__none__" } },
       include,
@@ -148,8 +192,10 @@ const createSchema = z.object({
   endTime: z.string().min(1),
   purpose: z.string().min(2).max(300),
   usageType: z.nativeEnum(UsageType),
+  isEmd: z.boolean().optional(),
   headcount: z.number().int().min(1),
   requiredEquipment: z.array(z.string()).default([]),
+  wheelchairAccessRequired: z.boolean().optional(),
   idempotencyKey: z.string().optional(),
 });
 
@@ -160,7 +206,10 @@ export async function POST(req: NextRequest) {
   const body = await req.json().catch(() => null);
   const parsed = createSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: "Invalid reservation request", details: parsed.error.flatten() }, { status: 400 });
+    return NextResponse.json(
+      { error: "Invalid reservation request", details: parsed.error.flatten() },
+      { status: 400 }
+    );
   }
 
   const result = await createReservation(user, {
@@ -169,8 +218,10 @@ export async function POST(req: NextRequest) {
     endTime: new Date(parsed.data.endTime),
     purpose: parsed.data.purpose,
     usageType: parsed.data.usageType,
+    isEmd: parsed.data.isEmd,
     headcount: parsed.data.headcount,
     requiredEquipment: parsed.data.requiredEquipment,
+    wheelchairAccessRequired: parsed.data.wheelchairAccessRequired,
     sourceSystem: "WEB",
     idempotencyKey: parsed.data.idempotencyKey,
   });
@@ -179,6 +230,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(
       {
         error: result.message || result.code,
+        ruleId: result.ruleId ?? null,
         code: result.code,
         messageKey: result.messageKey,
         alternatives: result.alternatives || [],

@@ -9,16 +9,17 @@ import { useI18n } from "./I18nProvider";
 import { AlertBanner, Button, inputCls, labelCls } from "./ui/Primitives";
 
 const DEMO_ACCOUNTS = [
-  { role: "FACULTY", sub: "FAC-SI (A)", email: "faculty@patrex.local" },
-  { role: "FACULTY", sub: "FAC-SCI (B)", email: "faculty.b@patrex.local" },
-  { role: "DEPT_HEAD", sub: "DEPT-INFO", email: "dept.info@patrex.local" },
-  { role: "DEPT_HEAD", sub: "DEPT-MECA", email: "dept.meca@patrex.local" },
-  { role: "DEPT_HEAD", sub: "DEPT-MATH", email: "dept.math@patrex.local" },
-  { role: "TEACHER", sub: "DEPT-INFO", email: "teacher@patrex.local" },
-  { role: "TEACHER", sub: "DEPT-MECA", email: "teacher.meca@patrex.local" },
-  { role: "STUDENT", sub: "FREE USE", email: "student@patrex.local" },
-  { role: "ATS_STAFF", sub: "FAC-SI (A)", email: "ats@patrex.local" },
-  { role: "RECTORATE", sub: "ANALYTICS", email: "rectorate@patrex.local" },
+  { role: "RECTORATE", sub: "N3 CENTRAL", email: "rectorate@patrex.local" },
+  { role: "FACULTY", sub: "N2 FAC-TEC", email: "faculty@patrex.local" },
+  { role: "FACULTY_ROOM_MANAGER", sub: "A3 SALLES", email: "room.mgr@patrex.local" },
+  { role: "MAINTENANCE_MANAGER", sub: "A3 MAINT MGR", email: "maint.mgr@patrex.local" },
+  { role: "MAINTENANCE_AGENT", sub: "A3 AGENT", email: "maint.agent@patrex.local" },
+  { role: "DEPT_HEAD", sub: "N1 INFO", email: "dept.info@patrex.local" },
+  { role: "DEPT_HEAD", sub: "N1 MECA", email: "dept.meca@patrex.local" },
+  { role: "LAB_DIRECTOR", sub: "N4 LABO", email: "lab.dir@patrex.local" },
+  { role: "TEACHER", sub: "A2 INFO", email: "teacher@patrex.local" },
+  { role: "TEACHER", sub: "A2 MECA", email: "teacher2@patrex.local" },
+  { role: "STUDENT", sub: "A1 PUBLIC", email: "student@patrex.local" },
 ];
 
 export function LoginForm({ demoEnabled }: { demoEnabled: boolean }) {
@@ -129,6 +130,15 @@ export function LoginForm({ demoEnabled }: { demoEnabled: boolean }) {
               {loading ? t("auth.signingIn") : t("auth.signIn")}
             </Button>
           </form>
+
+          <div className="mt-4 text-center">
+            <a
+              href="/public-calendar"
+              className="text-xs font-semibold text-[#B91C1C] hover:underline"
+            >
+              {t("cal.publicMode")} →
+            </a>
+          </div>
 
           {demoEnabled && (
             <div className="mt-6 pt-5 border-t border-[#E2E5EA]">

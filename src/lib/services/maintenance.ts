@@ -8,10 +8,23 @@ import {
   UrgencyLevel,
 } from "@prisma/client";
 import { prisma } from "../prisma";
-import { canApproveR7Quote, canManageMaintenance, canReportFault, type SessionUser } from "../permissions";
+import {
+  canApproveR7Quote,
+  canExecuteMaintenance,
+  canManageMaintenance,
+  canReportFault,
+  canScheduleMaintenance,
+  type SessionUser,
+} from "../permissions";
+import { getCampusNow } from "../clock";
 import { createNotification } from "../notifications";
 import { emitPatrexEvent } from "../events";
-import { findCompatibleAlternatives, type AlternativeSlot } from "./reservations";
+import {
+  findCompatibleAlternatives,
+  getSystemSettings,
+  type AlternativeSlot,
+} from "./reservations";
+import { dispatchUnavailabilityWebhook } from "./jobs";
 
 export function generateTicketNumber(): string {
   const rand = crypto.randomBytes(3).toString("hex").toUpperCase();
@@ -19,14 +32,31 @@ export function generateTicketNumber(): string {
   return `TCK-${year}-${rand}`;
 }
 
+/**
+ * RG-12: SLA mapping:
+ * - CRITICAL (Urgent): 24h (slaUrgentHours)
+ * - HIGH (Important): 72h (slaImportantHours)
+ * - MEDIUM / LOW (Normal): 168h / 7 days (slaNormalHours)
+ */
+export function resolveSlaHours(
+  urgency: UrgencyLevel,
+  settings: { slaUrgentHours: number; slaImportantHours: number; slaNormalHours: number }
+): number {
+  if (urgency === "CRITICAL") return settings.slaUrgentHours ?? 24;
+  if (urgency === "HIGH") return settings.slaImportantHours ?? 72;
+  return settings.slaNormalHours ?? 168;
+}
+
 export async function createMaintenanceTicket(
   reporter: SessionUser,
   input: {
     roomId: string;
+    inventoryItemId?: string | null;
     description: string;
     urgency: UrgencyLevel;
     interventionType?: MaintenanceInterventionType;
     category?: TicketCategory;
+    isBlocking?: boolean;
     photoPath?: string | null;
   }
 ) {
@@ -39,25 +69,55 @@ export async function createMaintenanceTicket(
     return { ok: false, status: 404, messageKey: "errors.roomNotFound" };
   }
 
+  const [settings, now] = await Promise.all([getSystemSettings(), getCampusNow()]);
+  const slaHours = resolveSlaHours(input.urgency, settings);
+  const dueAt = new Date(now.getTime() + slaHours * 3600 * 1000);
+  const window30d = new Date(now.getTime() - 30 * 86400 * 1000);
+
+  const priorCount30d = await prisma.maintenanceTicket.count({
+    where: {
+      roomId: room.id,
+      createdAt: { gte: window30d, lte: now },
+    },
+  });
+  const isRecurrentAlert = priorCount30d + 1 >= 3;
+
   const interventionType: MaintenanceInterventionType = input.interventionType ?? "CORRECTIVE";
   const category: TicketCategory = input.category ?? "OTHER";
+  const isBlocking = input.isBlocking ?? (input.urgency === "CRITICAL" || input.urgency === "HIGH");
 
   const ticket = await prisma.$transaction(async (tx) => {
     const created = await tx.maintenanceTicket.create({
       data: {
         ticketNumber: generateTicketNumber(),
         roomId: room.id,
+        inventoryItemId: input.inventoryItemId ?? null,
         reporterId: reporter.id,
         description: input.description,
         urgency: input.urgency,
         interventionType,
         category,
+        isBlocking,
+        slaHours,
+        dueAt,
+        isRecurrentAlert,
         photoPath: input.photoPath ?? null,
         status: "REPORTED",
         progressPercent: 0,
+        createdAt: now,
       },
       include: {
-        room: { select: { id: true, code: true, name: true, facultyId: true, responsibleUnitId: true } },
+        room: {
+          select: {
+            id: true,
+            code: true,
+            name: true,
+            ownerScope: true,
+            facultyId: true,
+            responsibleUnitId: true,
+          },
+        },
+        inventoryItem: { select: { id: true, inventoryCode: true, description: true } },
         reporter: { select: { id: true, fullName: true, email: true } },
       },
     });
@@ -68,48 +128,96 @@ export async function createMaintenanceTicket(
         actorId: reporter.id,
         status: "REPORTED",
         progressPercent: 0,
-        note: `Fault reported (${input.urgency})`,
+        note: `Signalement (${input.urgency}, SLA ${slaHours}h, bloquant=${isBlocking ? "oui" : "non"})${isRecurrentAlert ? " — ALERTE PANNE RÉCURRENTE (3e+ en 30j)" : ""}`,
       },
     });
 
     await tx.auditLog.create({
       data: {
         actorId: reporter.id,
-        action: "MAINTENANCE_REPORTED",
+        action: isRecurrentAlert ? "MAINTENANCE_RECURRENCE_ALERT" : "MAINTENANCE_REPORTED",
         entityType: "MaintenanceTicket",
         entityId: created.id,
-        details: { ticketNumber: created.ticketNumber, roomCode: room.code, urgency: input.urgency },
+        details: {
+          ticketNumber: created.ticketNumber,
+          roomCode: room.code,
+          urgency: input.urgency,
+          slaHours,
+          dueAt: dueAt.toISOString(),
+          isBlocking,
+          priorCount30d,
+          isRecurrentAlert,
+        },
       },
     });
 
     return created;
   });
 
-  // Notify ATS staff within the room's faculty
-  const atsStaff = await prisma.user.findMany({
+  // Notify MAINTENANCE_MANAGER (and N2 SG / Rectorate if 3rd-fault 30-day recurrence alert)
+  const maintManagers = await prisma.user.findMany({
     where: {
-      role: "ATS_STAFF",
-      unit: { facultyId: room.facultyId },
+      role: "MAINTENANCE_MANAGER",
       isActive: true,
+      ...(room.ownerScope === "RECTORATE"
+        ? { unit: { type: "RECTORATE" } }
+        : room.facultyId
+          ? { unit: { facultyId: room.facultyId } }
+          : {}),
     },
     select: { id: true },
   });
 
   await Promise.all(
-    atsStaff.map((staff) =>
+    maintManagers.map((staff) =>
       createNotification({
         userId: staff.id,
         type: "MAINTENANCE_REPORTED",
         titleFr: `Nouveau signalement ${ticket.ticketNumber} — ${room.code}`,
         titleEn: `New fault report ${ticket.ticketNumber} — ${room.code}`,
         titleAr: `بلاغ عطل جديد ${ticket.ticketNumber} — ${room.code}`,
-        bodyFr: `${reporter.fullName} a signalé une anomalie (${input.urgency}) : ${input.description}`,
-        bodyEn: `${reporter.fullName} reported an issue (${input.urgency}): ${input.description}`,
-        bodyAr: `أبلغ ${reporter.fullName} عن عطل (${input.urgency}): ${input.description}`,
+        bodyFr: `${reporter.fullName} a signalé une anomalie (${input.urgency}, SLA ${slaHours}h) : ${input.description}`,
+        bodyEn: `${reporter.fullName} reported an issue (${input.urgency}, SLA ${slaHours}h): ${input.description}`,
+        bodyAr: `أبلغ ${reporter.fullName} عن عطل (${input.urgency}، المهلة ${slaHours} ساعة): ${input.description}`,
         linkUrl: `/maintenance/${ticket.id}`,
       })
     )
   );
+
+  if (isRecurrentAlert) {
+    const n2Users =
+      room.ownerScope === "RECTORATE"
+        ? await prisma.user.findMany({
+            where: { role: "RECTORATE", isActive: true },
+            select: { id: true },
+          })
+        : room.facultyId
+          ? await prisma.user.findMany({
+              where: { role: "FACULTY", unit: { facultyId: room.facultyId }, isActive: true },
+              select: { id: true },
+            })
+          : [];
+
+    const alertRecipientIds = Array.from(
+      new Set([...maintManagers.map((u) => u.id), ...n2Users.map((u) => u.id)])
+    );
+
+    await Promise.all(
+      alertRecipientIds.map((uid) =>
+        createNotification({
+          userId: uid,
+          type: "MAINTENANCE_RECURRENT_FAULT",
+          titleFr: `Panne récurrente (3e en 30j) — ${room.code}`,
+          titleEn: `Recurrent fault alert (3rd in 30d) — ${room.code}`,
+          titleAr: `تنبيه عطل متكرر (الثالث خلال 30 يومًا) — ${room.code}`,
+          bodyFr: `La salle ${room.code} cumule ${priorCount30d + 1} pannes sur les 30 derniers jours (${ticket.ticketNumber}).`,
+          bodyEn: `Room ${room.code} has ${priorCount30d + 1} fault reports in the past 30 days (${ticket.ticketNumber}).`,
+          bodyAr: `سجلت القاعة ${room.code} عدد ${priorCount30d + 1} أعطال خلال آخر 30 يومًا (${ticket.ticketNumber}).`,
+          linkUrl: `/maintenance/${ticket.id}`,
+        })
+      )
+    );
+  }
 
   emitPatrexEvent({ type: "maintenance.updated", roomId: room.id, ticketId: ticket.id });
 
@@ -124,6 +232,9 @@ export async function scheduleMaintenanceTicket(
     scheduledEnd: Date;
     providerType: ProviderType;
     providerName: string;
+    isBlocking?: boolean;
+    urgency?: UrgencyLevel;
+    assignedAgentId?: string | null;
     quoteAmount?: number | null;
     progressPercent?: number;
     note?: string;
@@ -137,6 +248,8 @@ export async function scheduleMaintenanceTicket(
     return { ok: false, status: 400, messageKey: "errors.invalidTimeRange" };
   }
 
+  const settings = await getSystemSettings();
+
   const txResult = await prisma.$transaction(async (tx) => {
     const ticket = await tx.maintenanceTicket.findUnique({
       where: { id: ticketId },
@@ -146,14 +259,38 @@ export async function scheduleMaintenanceTicket(
       return { ok: false, status: 404, message: "Ticket not found" };
     }
 
-    if (!canManageMaintenance(actor, ticket.room)) {
+    if (!canScheduleMaintenance(actor, ticket.room)) {
       return { ok: false, status: 403, messageKey: "errors.forbidden" };
     }
 
-    // Serialize against concurrent bookings & maintenance for the same room
+    if (input.assignedAgentId) {
+      const agent = await tx.user.findUnique({
+        where: { id: input.assignedAgentId },
+        include: { unit: true },
+      });
+      if (
+        !agent ||
+        agent.role !== "MAINTENANCE_AGENT" ||
+        (ticket.room.ownerScope !== "RECTORATE" &&
+          ticket.room.facultyId &&
+          agent.unit?.facultyId !== ticket.room.facultyId)
+      ) {
+        return {
+          ok: false,
+          status: 400,
+          message: "Assigned agent must be an active MAINTENANCE_AGENT in the same scope.",
+        };
+      }
+    }
+
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${ticket.roomId}))`;
 
+    const effectiveUrgency = input.urgency ?? ticket.urgency;
+    const slaHours = resolveSlaHours(effectiveUrgency, settings);
+    const dueAt = new Date(ticket.createdAt.getTime() + slaHours * 3600 * 1000);
+    const effectiveIsBlocking = input.isBlocking ?? ticket.isBlocking;
     const nextProgress = input.progressPercent ?? Math.max(ticket.progressPercent, 25);
+
     const updated = await tx.maintenanceTicket.update({
       where: { id: ticket.id },
       data: {
@@ -162,11 +299,17 @@ export async function scheduleMaintenanceTicket(
         scheduledEnd: input.scheduledEnd,
         providerType: input.providerType,
         providerName: input.providerName,
+        urgency: effectiveUrgency,
+        slaHours,
+        dueAt,
+        isBlocking: effectiveIsBlocking,
+        assignedAgentId: input.assignedAgentId ?? ticket.assignedAgentId,
         quoteAmount: input.quoteAmount ?? ticket.quoteAmount,
         progressPercent: nextProgress,
       },
       include: {
         room: true,
+        assignedAgent: { select: { id: true, fullName: true, email: true } },
         reporter: { select: { id: true, fullName: true, email: true } },
       },
     });
@@ -179,60 +322,66 @@ export async function scheduleMaintenanceTicket(
         progressPercent: nextProgress,
         note:
           input.note ||
-          `Scheduled ${input.providerType} (${input.providerName}) from ${input.scheduledStart.toISOString()} to ${input.scheduledEnd.toISOString()}`,
-      },
-    });
-
-    // Flag existing reservations affected by this maintenance window WITHOUT erasing them
-    const overlappingReservations = await tx.reservation.findMany({
-      where: {
-        roomId: ticket.roomId,
-        status: { in: ["CONFIRMED", "REQUESTED"] },
-        startTime: { lt: input.scheduledEnd },
-        endTime: { gt: input.scheduledStart },
-      },
-      include: {
-        requester: { select: { id: true, fullName: true, email: true, role: true } },
+          `Planifiée (${input.providerType}: ${input.providerName}, bloquant=${effectiveIsBlocking ? "oui" : "non"}) du ${input.scheduledStart.toISOString()} au ${input.scheduledEnd.toISOString()}`,
       },
     });
 
     const affectedWithAlternatives: Array<{
       reservationId: string;
       referenceCode: string;
+      sourceSystem: string;
       requesterId: string;
       alternatives: AlternativeSlot[];
     }> = [];
 
-    for (const res of overlappingReservations) {
-      await tx.reservation.update({
-        where: { id: res.id },
-        data: { affectedByMaintenanceId: ticket.id },
-      });
-      await tx.reservationHistory.create({
-        data: {
-          reservationId: res.id,
-          actorId: actor.id,
-          action: "FLAGGED_BY_MAINTENANCE",
-          note: `Flagged due to scheduled maintenance ${ticket.ticketNumber}`,
-          metadata: { ticketId: ticket.id, ticketNumber: ticket.ticketNumber },
+    // RG-14: ONLY blocking interventions flag overlapping confirmed/pending sessions (without deleting them)
+    if (effectiveIsBlocking) {
+      const overlappingReservations = await tx.reservation.findMany({
+        where: {
+          roomId: ticket.roomId,
+          status: { in: ["CONFIRMED", "REQUESTED"] },
+          startTime: { lt: input.scheduledEnd },
+          endTime: { gt: input.scheduledStart },
+        },
+        include: {
+          requester: { select: { id: true, fullName: true, email: true, role: true } },
         },
       });
-      const alternatives = await findCompatibleAlternatives({
-        tx,
-        excludedRoomId: ticket.roomId,
-        startTime: res.startTime,
-        endTime: res.endTime,
-        headcount: res.headcount,
-        requiredEquipment: res.requiredEquipment,
-        requesterRole: res.requester.role,
-        limit: 3,
-      });
-      affectedWithAlternatives.push({
-        reservationId: res.id,
-        referenceCode: res.referenceCode,
-        requesterId: res.requesterId,
-        alternatives,
-      });
+
+      for (const res of overlappingReservations) {
+        await tx.reservation.update({
+          where: { id: res.id },
+          data: { affectedByMaintenanceId: ticket.id },
+        });
+        await tx.reservationHistory.create({
+          data: {
+            reservationId: res.id,
+            actorId: actor.id,
+            action: "FLAGGED_BY_MAINTENANCE",
+            note: `RG-14: Flagged due to blocking maintenance ${ticket.ticketNumber}`,
+            metadata: { ticketId: ticket.id, ticketNumber: ticket.ticketNumber },
+          },
+        });
+        const alternatives = await findCompatibleAlternatives({
+          tx,
+          excludedRoomId: ticket.roomId,
+          startTime: res.startTime,
+          endTime: res.endTime,
+          headcount: res.headcount,
+          requiredEquipment: res.requiredEquipment,
+          usageType: res.usageType,
+          isEmd: res.isEmd,
+          requesterRole: res.requester.role,
+          limit: 3,
+        });
+        affectedWithAlternatives.push({
+          reservationId: res.id,
+          referenceCode: res.referenceCode,
+          sourceSystem: res.sourceSystem,
+          requesterId: res.requesterId,
+          alternatives,
+        });
+      }
     }
 
     await tx.auditLog.create({
@@ -244,6 +393,8 @@ export async function scheduleMaintenanceTicket(
         details: {
           ticketNumber: ticket.ticketNumber,
           roomCode: ticket.room.code,
+          isBlocking: effectiveIsBlocking,
+          assignedAgentId: updated.assignedAgentId,
           affectedCount: affectedWithAlternatives.length,
         },
       },
@@ -262,14 +413,38 @@ export async function scheduleMaintenanceTicket(
   if (!txResult.ok) return txResult;
 
   const { ticket, affectedReservations } = txResult.data as {
-    ticket: { id: string; ticketNumber: string; roomId: string; room: { code: string } };
+    ticket: {
+      id: string;
+      ticketNumber: string;
+      roomId: string;
+      isBlocking: boolean;
+      assignedAgentId: string | null;
+      scheduledStart: Date | null;
+      scheduledEnd: Date | null;
+      room: { code: string };
+    };
     affectedReservations: Array<{
       reservationId: string;
       referenceCode: string;
+      sourceSystem: string;
       requesterId: string;
       alternatives: AlternativeSlot[];
     }>;
   };
+
+  if (ticket.assignedAgentId) {
+    await createNotification({
+      userId: ticket.assignedAgentId,
+      type: "MAINTENANCE_ASSIGNED",
+      titleFr: `Intervention assignée ${ticket.ticketNumber} — ${ticket.room.code}`,
+      titleEn: `Assigned maintenance ${ticket.ticketNumber} — ${ticket.room.code}`,
+      titleAr: `تكليف صيانة ${ticket.ticketNumber} — ${ticket.room.code}`,
+      bodyFr: `Une intervention sur la salle ${ticket.room.code} vous a été assignée.`,
+      bodyEn: `You have been assigned a maintenance ticket for room ${ticket.room.code}.`,
+      bodyAr: `تم تكليفك بتدخل صيانة في القاعة ${ticket.room.code}.`,
+      linkUrl: `/maintenance/${ticket.id}`,
+    });
+  }
 
   for (const aff of affectedReservations) {
     const altSummary = aff.alternatives
@@ -280,13 +455,31 @@ export async function scheduleMaintenanceTicket(
     await createNotification({
       userId: aff.requesterId,
       type: "RESERVATION_AFFECTED_BY_MAINTENANCE",
-      titleFr: `Maintenance planifiée — Réservation ${aff.referenceCode} impactée`,
-      titleEn: `Scheduled maintenance — Reservation ${aff.referenceCode} affected`,
-      titleAr: `صيانة مجدولة — الحجز ${aff.referenceCode} متأثر`,
-      bodyFr: `Une intervention (${ticket.ticketNumber}) est planifiée en salle ${ticket.room.code}. Alternatives suggérées : ${altSummary || "consultez le calendrier"}`,
-      bodyEn: `Maintenance (${ticket.ticketNumber}) is scheduled in room ${ticket.room.code}. Suggested alternatives: ${altSummary || "check the calendar"}`,
-      bodyAr: `تمت جدولة أشغال صيانة (${ticket.ticketNumber}) في القاعة ${ticket.room.code}. البدائل المقترحة: ${altSummary || "راجع التقويم"}`,
+      titleFr: `Maintenance bloquante — Réservation ${aff.referenceCode} impactée`,
+      titleEn: `Blocking maintenance — Reservation ${aff.referenceCode} affected`,
+      titleAr: `صيانة مانعة — الحجز ${aff.referenceCode} متأثر`,
+      bodyFr: `Une intervention bloquante (${ticket.ticketNumber}) est planifiée en salle ${ticket.room.code}. Alternatives : ${altSummary || "consultez le calendrier"}`,
+      bodyEn: `Blocking maintenance (${ticket.ticketNumber}) is scheduled in room ${ticket.room.code}. Alternatives: ${altSummary || "check calendar"}`,
+      bodyAr: `تمت جدولة صيانة مانعة (${ticket.ticketNumber}) في القاعة ${ticket.room.code}. البدائل: ${altSummary || "راجع التقويم"}`,
       linkUrl: `/reservations/${aff.reservationId}`,
+    });
+  }
+
+  // AP-04 Webhook dispatch when blocking maintenance overlaps sessions or marks room unavailable
+  if (ticket.isBlocking) {
+    await dispatchUnavailabilityWebhook("room.maintenance_blocking", {
+      ticketId: ticket.id,
+      ticketNumber: ticket.ticketNumber,
+      roomId: ticket.roomId,
+      roomCode: ticket.room.code,
+      scheduledStart: ticket.scheduledStart?.toISOString() ?? null,
+      scheduledEnd: ticket.scheduledEnd?.toISOString() ?? null,
+      affectedSessions: affectedReservations.map((a) => ({
+        reservationId: a.reservationId,
+        referenceCode: a.referenceCode,
+        sourceSystem: a.sourceSystem,
+        alternatives: a.alternatives.slice(0, 3),
+      })),
     });
   }
 
@@ -309,6 +502,7 @@ export async function transitionMaintenanceTicket(
     note?: string;
   }
 ) {
+  const campusNow = await getCampusNow();
   const txResult = await prisma.$transaction(async (tx) => {
     const ticket = await tx.maintenanceTicket.findUnique({
       where: { id: ticketId },
@@ -317,11 +511,16 @@ export async function transitionMaintenanceTicket(
     if (!ticket) {
       return { ok: false, status: 404, message: "Ticket not found" };
     }
-    if (!canManageMaintenance(actor, ticket.room)) {
+
+    const allowed =
+      input.status === "IN_PROGRESS" || input.status === "ACCEPTED" || input.status === "CLOSED"
+        ? canExecuteMaintenance(actor, ticket.room)
+        : canManageMaintenance(actor, ticket.room);
+
+    if (!allowed) {
       return { ok: false, status: 403, messageKey: "errors.forbidden" };
     }
 
-    // Acceptance required before closure
     if (input.status === "CLOSED" && ticket.status !== "ACCEPTED") {
       return {
         ok: false,
@@ -331,7 +530,6 @@ export async function transitionMaintenanceTicket(
       };
     }
 
-    const now = new Date();
     const progress =
       input.progressPercent ??
       (input.status === "ACCEPTED" || input.status === "CLOSED"
@@ -346,8 +544,8 @@ export async function transitionMaintenanceTicket(
         status: input.status,
         progressPercent: progress,
         actualCost: input.actualCost ?? ticket.actualCost,
-        ...(input.status === "ACCEPTED" ? { acceptedById: actor.id, acceptedAt: now } : {}),
-        ...(input.status === "CLOSED" ? { closedById: actor.id, closedAt: now } : {}),
+        ...(input.status === "ACCEPTED" ? { acceptedById: actor.id, acceptedAt: campusNow } : {}),
+        ...(input.status === "CLOSED" ? { closedById: actor.id, closedAt: campusNow } : {}),
       },
       include: { room: true },
     });
@@ -372,13 +570,14 @@ export async function transitionMaintenanceTicket(
       },
     });
 
-    // If closed, check if room was marked MAINTENANCE only because of this ticket (never touch unrelated maintenance)
+    // Preserve unrelated blocking maintenance windows before setting room back to AVAILABLE
     if (input.status === "CLOSED" && ticket.room.status === "MAINTENANCE") {
       const otherActive = await tx.maintenanceTicket.findFirst({
         where: {
           roomId: ticket.roomId,
           id: { not: ticket.id },
-          status: { in: ["IN_PROGRESS", "SCHEDULED"] },
+          isBlocking: true,
+          status: { in: ["IN_PROGRESS", "SCHEDULED", "ACCEPTED"] },
         },
       });
       if (!otherActive) {
@@ -431,6 +630,7 @@ export async function decideR7Quote(
   decision: Exclude<R7Decision, "PENDING">,
   note?: string
 ) {
+  const campusNow = await getCampusNow();
   const ticket = await prisma.maintenanceTicket.findUnique({
     where: { id: ticketId },
     include: { room: true },
@@ -449,7 +649,7 @@ export async function decideR7Quote(
         r7Decision: decision,
         r7DecisionNote: note || `Local R7 Budget Mock: ${decision}`,
         r7DecidedById: actor.id,
-        r7DecidedAt: new Date(),
+        r7DecidedAt: campusNow,
       },
     });
 

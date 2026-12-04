@@ -3,11 +3,12 @@ import QRCode from "qrcode";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import {
-  canApproveReservation,
+  canActAsResolvedRoomManager,
   canArbitrateReservation,
   canCancelReservation,
   canReadReservation,
 } from "@/lib/permissions";
+import { resolveEffectiveRoomManager } from "@/lib/services/allocations";
 import { findCompatibleAlternatives } from "@/lib/services/reservations";
 
 export async function GET(
@@ -65,21 +66,38 @@ export async function GET(
         endTime: reservation.endTime,
         headcount: reservation.headcount,
         requiredEquipment: reservation.requiredEquipment,
+        usageType: reservation.usageType,
+        isEmd: reservation.isEmd,
         requesterRole: reservation.requester.role,
-        limit: 4,
+        limit: 3,
       })
     : [];
+
+  const resolvedMgr = await resolveEffectiveRoomManager({
+    roomId: reservation.roomId,
+    facultyId: reservation.room.facultyId,
+    ownerScope: reservation.room.ownerScope,
+    responsibleUnitId: reservation.room.responsibleUnitId,
+    start: reservation.startTime,
+    end: reservation.endTime,
+  });
+
+  const canApprove =
+    reservation.status === "REQUESTED" &&
+    !reservation.arbitrationRequired &&
+    canActAsResolvedRoomManager(user, resolvedMgr, reservation.requesterId).allowed;
 
   return NextResponse.json({
     reservation,
     qrDataUrl,
     verifyUrl,
     alternatives,
-    canApprove: canApproveReservation(user, reservation.room),
+    resolvedManagerKind: resolvedMgr.kind,
+    canApprove,
     canArbitrate:
       reservation.arbitrationRequired &&
       reservation.arbitrationStatus === "PENDING" &&
-      canArbitrateReservation(user, reservation.arbitrationScope, reservation.room),
+      canArbitrateReservation(user, reservation.arbitrationScope, reservation.room, reservation.requesterId),
     canCancel: canCancelReservation(user, reservation),
   });
 }
