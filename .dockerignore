@@ -6,3 +6,5 @@ storage
 .git
 playwright-report
 test-results
+.agents
+.next-verify

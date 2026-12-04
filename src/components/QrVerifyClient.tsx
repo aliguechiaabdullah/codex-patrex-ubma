@@ -2,9 +2,10 @@
 
 import React, { useEffect, useState } from "react";
 import { CheckCircle2, Clock, XCircle } from "lucide-react";
-import { PatrexLogo } from "./PatrexLogo";
+import { UbmaBrand } from "./UbmaBrand";
 import { LanguageSwitcher } from "./AppShell";
 import { useI18n } from "./I18nProvider";
+import { SurfaceCard } from "./ui/Primitives";
 
 interface VerifyResponse {
   valid: boolean;
@@ -36,34 +37,36 @@ export function QrVerifyClient({ token }: { token: string }) {
   }, [token]);
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-4">
+    <div className="min-h-screen bg-[#F5F6F8] flex flex-col items-center justify-center p-4">
       <div className="max-w-md w-full space-y-4">
-        <div className="flex items-center justify-between">
-          <PatrexLogo variant="lockup" size={28} />
+        <div className="surface-card rounded-xl px-4 py-3 flex items-center justify-between border-t-4 border-t-[#B91C1C]">
+          <UbmaBrand size={32} compact />
           <LanguageSwitcher compact />
         </div>
 
         {loading || !data ? (
-          <div className="bg-white rounded-xl border p-8 text-center text-sm">{t("common.loading")}</div>
+          <SurfaceCard className="p-8 text-center text-sm text-[#4B5563]">
+            {t("common.loading")}
+          </SurfaceCard>
         ) : (
-          <div
-            className={`bg-white rounded-xl border-2 p-6 space-y-4 text-center ${
+          <SurfaceCard
+            className={`p-6 sm:p-8 space-y-4 text-center border-2 ${
               data.valid
-                ? "border-emerald-500"
+                ? "border-[#047857]"
                 : data.state === "NOT_YET_ACTIVE"
-                  ? "border-amber-400"
-                  : "border-rose-500"
+                  ? "border-[#D97706]"
+                  : "border-[#B91C1C]"
             }`}
           >
             {data.valid ? (
-              <CheckCircle2 className="w-12 h-12 text-emerald-600 mx-auto" />
+              <CheckCircle2 className="w-12 h-12 text-[#047857] mx-auto" />
             ) : data.state === "NOT_YET_ACTIVE" ? (
-              <Clock className="w-12 h-12 text-amber-500 mx-auto" />
+              <Clock className="w-12 h-12 text-[#D97706] mx-auto" />
             ) : (
-              <XCircle className="w-12 h-12 text-rose-600 mx-auto" />
+              <XCircle className="w-12 h-12 text-[#B91C1C] mx-auto" />
             )}
 
-            <h1 className="text-lg font-bold text-slate-900">
+            <h1 className="text-lg font-bold text-[#111827]">
               {data.state === "VALID"
                 ? t("qr.valid")
                 : data.state === "NOT_YET_ACTIVE"
@@ -76,20 +79,33 @@ export function QrVerifyClient({ token }: { token: string }) {
             </h1>
 
             {data.reservation && (
-              <div className="text-start bg-slate-50 rounded-lg border border-slate-200 p-4 text-xs space-y-1.5">
-                <div className="font-bold text-slate-900 ltr-code">{data.reservation.referenceCode}</div>
-                {data.reservation.purpose && <div className="font-medium">{data.reservation.purpose}</div>}
-                <div>
-                  <span className="ltr-code font-semibold">{data.reservation.roomCode}</span> — {data.reservation.roomName}
+              <div className="text-start surface-inset rounded-lg p-4 text-xs space-y-1.5">
+                <div className="font-bold text-[#111827] ltr-code">
+                  {data.reservation.referenceCode}
                 </div>
-                {data.reservation.requesterName && <div>{data.reservation.requesterName}</div>}
-                <div className="ltr-code text-slate-600">
-                  {new Date(data.reservation.startTime).toLocaleString(locale, { dateStyle: "short", timeStyle: "short" })} →{" "}
-                  {new Date(data.reservation.endTime).toLocaleTimeString(locale, { timeStyle: "short" })}
+                {data.reservation.purpose && (
+                  <div className="font-semibold text-[#111827]">{data.reservation.purpose}</div>
+                )}
+                <div className="text-[#374151]">
+                  <span className="ltr-code font-bold">{data.reservation.roomCode}</span> —{" "}
+                  {data.reservation.roomName}
+                </div>
+                {data.reservation.requesterName && (
+                  <div className="text-[#4B5563]">{data.reservation.requesterName}</div>
+                )}
+                <div className="ltr-code text-[#4B5563]">
+                  {new Date(data.reservation.startTime).toLocaleString(locale, {
+                    dateStyle: "short",
+                    timeStyle: "short",
+                  })}{" "}
+                  →{" "}
+                  {new Date(data.reservation.endTime).toLocaleTimeString(locale, {
+                    timeStyle: "short",
+                  })}
                 </div>
               </div>
             )}
-          </div>
+          </SurfaceCard>
         )}
       </div>
     </div>

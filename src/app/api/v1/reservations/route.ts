@@ -49,17 +49,21 @@ export async function POST(req: NextRequest) {
   const effectiveKey = headerIdem || parsed.data.idempotencyKey;
   const scopedKey = effectiveKey ? `${client.systemCode}:${effectiveKey}` : undefined;
 
-  const result = await createReservation(client.actingUser, {
-    roomId: targetRoomId,
-    startTime: new Date(parsed.data.startTime),
-    endTime: new Date(parsed.data.endTime),
-    purpose: parsed.data.purpose,
-    usageType: parsed.data.usageType,
-    headcount: parsed.data.headcount,
-    requiredEquipment: parsed.data.requiredEquipment,
-    sourceSystem: client.systemCode,
-    idempotencyKey: scopedKey,
-  });
+  const result = await createReservation(
+    client.actingUser,
+    {
+      roomId: targetRoomId,
+      startTime: new Date(parsed.data.startTime),
+      endTime: new Date(parsed.data.endTime),
+      purpose: parsed.data.purpose,
+      usageType: parsed.data.usageType,
+      headcount: parsed.data.headcount,
+      requiredEquipment: parsed.data.requiredEquipment,
+      sourceSystem: client.systemCode,
+      idempotencyKey: scopedKey,
+    },
+    { isApiClient: true }
+  );
 
   if (!result.ok) {
     return NextResponse.json(

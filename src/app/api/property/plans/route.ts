@@ -22,6 +22,20 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Title and PDF/DWG file are required" }, { status: 400 });
   }
 
+  // Enforce faculty scope for target building/room
+  if (buildingId) {
+    const b = await prisma.building.findUnique({ where: { id: buildingId }, select: { facultyId: true } });
+    if (!b || b.facultyId !== user.facultyId) {
+      return NextResponse.json({ error: "Forbidden: cross-faculty property target" }, { status: 403 });
+    }
+  }
+  if (roomId) {
+    const r = await prisma.room.findUnique({ where: { id: roomId }, select: { facultyId: true } });
+    if (!r || r.facultyId !== user.facultyId) {
+      return NextResponse.json({ error: "Forbidden: cross-faculty room target" }, { status: 403 });
+    }
+  }
+
   const ext = path.extname(file.name).toLowerCase();
   if (ext !== ".pdf" && ext !== ".dwg") {
     return NextResponse.json({ error: "Only PDF and DWG plan files are accepted" }, { status: 400 });

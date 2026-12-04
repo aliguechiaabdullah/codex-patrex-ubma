@@ -1,10 +1,18 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import Link from "next/link";
-import { ChevronLeft, ChevronRight, Radio, Wrench, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Radio, Wrench } from "lucide-react";
 import { useI18n } from "./I18nProvider";
 import { StatusBadge } from "./StatusBadge";
+import {
+  Button,
+  ButtonLink,
+  compactInputCls,
+  GlassModal,
+  PageHeader,
+  SegmentedControl,
+  SurfaceCard,
+} from "./ui/Primitives";
 
 type ViewMode = "day" | "week" | "month";
 
@@ -18,7 +26,7 @@ interface CalendarReservation {
   endTime: string;
   headcount: number;
   room: { id: string; code: string; name: string; nameEn: string; nameAr: string };
-  requester: { fullName: string; role: string };
+  requester?: { fullName: string; role: string } | null;
 }
 
 interface CalendarMaintenance {
@@ -33,11 +41,11 @@ interface CalendarMaintenance {
 }
 
 const USAGE_COLORS: Record<string, string> = {
-  REGULAR_CLASS: "bg-blue-50 border-blue-300 text-blue-900",
-  EXAM: "bg-rose-50 border-rose-300 text-rose-900",
-  EVENT: "bg-indigo-50 border-indigo-300 text-indigo-900",
-  MEETING: "bg-emerald-50 border-emerald-300 text-emerald-900",
-  FREE_USE: "bg-slate-100 border-slate-300 text-slate-800",
+  REGULAR_CLASS: "bg-[#F8FAFC] border-[#CBD5E1] text-[#111827]",
+  EXAM: "bg-[#FEF2F2] border-[#FECACA] text-[#7F1D1D]",
+  EVENT: "bg-[#ECFDF5] border-[#A7F3D0] text-[#065F46]",
+  MEETING: "bg-[#FFFBEB] border-[#FDE68A] text-[#78350F]",
+  FREE_USE: "bg-[#F1F3F5] border-[#CBD2DC] text-[#374151]",
 };
 
 function startOfDayAlgiers(d: Date): Date {
@@ -76,9 +84,15 @@ export function LiveCalendarClient() {
 
   const [reservations, setReservations] = useState<CalendarReservation[]>([]);
   const [maintenances, setMaintenances] = useState<CalendarMaintenance[]>([]);
-  const [buildings, setBuildings] = useState<Array<{ id: string; name: string; nameEn: string; nameAr: string }>>([]);
-  const [units, setUnits] = useState<Array<{ id: string; name: string; nameEn: string; nameAr: string }>>([]);
-  const [rooms, setRooms] = useState<Array<{ id: string; code: string; name: string; nameEn: string; nameAr: string }>>([]);
+  const [buildings, setBuildings] = useState<
+    Array<{ id: string; name: string; nameEn: string; nameAr: string }>
+  >([]);
+  const [units, setUnits] = useState<
+    Array<{ id: string; name: string; nameEn: string; nameAr: string }>
+  >([]);
+  const [rooms, setRooms] = useState<
+    Array<{ id: string; code: string; name: string; nameEn: string; nameAr: string }>
+  >([]);
 
   const [sseConnected, setSseConnected] = useState(false);
   const [selectedEvent, setSelectedEvent] = useState<
@@ -130,7 +144,6 @@ export function LiveCalendarClient() {
     loadCalendar();
   }, [loadCalendar]);
 
-  // Real-time SSE listener for cross-session updates without page refresh
   useEffect(() => {
     const es = new EventSource("/api/events");
     es.addEventListener("connected", () => setSseConnected(true));
@@ -168,66 +181,66 @@ export function LiveCalendarClient() {
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <h1 className="text-xl sm:text-2xl font-bold text-slate-900">{t("cal.title")}</h1>
-          <span
-            data-testid="sse-status"
-            className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium border ${
-              sseConnected
-                ? "bg-emerald-50 text-emerald-800 border-emerald-200"
-                : "bg-amber-50 text-amber-800 border-amber-200"
-            }`}
-          >
-            <Radio className="w-3 h-3" />
-            <span>{sseConnected ? t("cal.liveConnected") : t("cal.liveReconnecting")}</span>
-          </span>
-        </div>
-
-        {/* View switcher (no full reload) */}
-        <div className="inline-flex rounded-lg border border-slate-200 bg-white p-1 self-start">
-          {(["day", "week", "month"] as ViewMode[]).map((v) => (
-            <button
-              key={v}
-              type="button"
-              onClick={() => setView(v)}
-              className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer transition-colors ${
-                view === v ? "bg-slate-900 text-white" : "text-slate-600 hover:text-slate-900"
+      <PageHeader
+        title={
+          <span className="flex flex-wrap items-center gap-3">
+            <span>{t("cal.title")}</span>
+            <span
+              data-testid="sse-status"
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border ${
+                sseConnected
+                  ? "bg-emerald-50/90 text-emerald-800 border-emerald-200"
+                  : "bg-amber-50/90 text-amber-800 border-amber-200"
               }`}
             >
-              {t(`cal.${v}`)}
-            </button>
-          ))}
-        </div>
-      </div>
+              <Radio className="w-3 h-3" />
+              <span>{sseConnected ? t("cal.liveConnected") : t("cal.liveReconnecting")}</span>
+            </span>
+          </span>
+        }
+        actions={
+          <SegmentedControl
+            value={view}
+            onChange={setView}
+            options={[
+              { value: "day", label: t("cal.day") },
+              { value: "week", label: t("cal.week") },
+              { value: "month", label: t("cal.month") },
+            ]}
+          />
+        }
+      />
 
-      {/* Filters & Navigation */}
-      <div className="bg-white rounded-xl border border-slate-200 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+      {/* Floating Glass Calendar Control Toolbar */}
+      <div className="surface-card rounded-xl p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="flex items-center gap-2">
-          <button
+          <Button
             type="button"
+            variant="secondary"
+            size="sm"
             onClick={() => stepPeriod(-1)}
             aria-label={t("cal.prev")}
-            className="p-2 rounded-lg border border-slate-200 hover:bg-slate-50 cursor-pointer"
           >
             <ChevronLeft className="w-4 h-4 rtl:rotate-180" />
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
+            variant="secondary"
+            size="sm"
             onClick={() => setAnchorDate(startOfDayAlgiers(new Date()))}
-            className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold hover:bg-slate-50 cursor-pointer"
           >
             {t("cal.today")}
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
+            variant="secondary"
+            size="sm"
             onClick={() => stepPeriod(1)}
             aria-label={t("cal.next")}
-            className="p-2 rounded-lg border border-slate-200 hover:bg-slate-50 cursor-pointer"
           >
             <ChevronRight className="w-4 h-4 rtl:rotate-180" />
-          </button>
-          <span className="ms-2 text-sm font-bold text-slate-900">
+          </Button>
+          <span className="ms-2 text-sm font-bold text-slate-900 capitalize">
             {range.start.toLocaleDateString(locale, { month: "long", year: "numeric" })}
           </span>
         </div>
@@ -239,51 +252,60 @@ export function LiveCalendarClient() {
               setBuildingId(e.target.value);
               setRoomId("");
             }}
-            className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs bg-white"
+            className={compactInputCls}
           >
             <option value="">{t("cal.allBuildings")}</option>
             {buildings.map((b) => (
-              <option key={b.id} value={b.id}>{pickName(b)}</option>
+              <option key={b.id} value={b.id}>
+                {pickName(b)}
+              </option>
             ))}
           </select>
 
           <select
             value={unitId}
             onChange={(e) => setUnitId(e.target.value)}
-            className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs bg-white"
+            className={compactInputCls}
           >
             <option value="">{t("cal.allUnits")}</option>
             {units.map((u) => (
-              <option key={u.id} value={u.id}>{pickName(u)}</option>
+              <option key={u.id} value={u.id}>
+                {pickName(u)}
+              </option>
             ))}
           </select>
 
           <select
             value={roomId}
             onChange={(e) => setRoomId(e.target.value)}
-            className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs bg-white"
+            className={compactInputCls}
           >
             <option value="">{t("cal.allRooms")}</option>
             {rooms.map((r) => (
-              <option key={r.id} value={r.id}>{r.code} — {pickName(r)}</option>
+              <option key={r.id} value={r.id}>
+                {r.code} — {pickName(r)}
+              </option>
             ))}
           </select>
         </div>
       </div>
 
       {/* Legend */}
-      <div className="flex flex-wrap items-center gap-2 text-xs bg-white px-4 py-2.5 rounded-xl border border-slate-200">
+      <SurfaceCard className="px-4 py-2.5 flex flex-wrap items-center gap-2 text-xs">
         <span className="font-semibold text-slate-700 me-1">{t("cal.legend")}:</span>
         {Object.keys(USAGE_COLORS).map((u) => (
-          <span key={u} className={`px-2 py-0.5 rounded border font-medium ${USAGE_COLORS[u]}`}>
+          <span
+            key={u}
+            className={`px-2 py-0.5 rounded-md border font-semibold ${USAGE_COLORS[u]}`}
+          >
             {t(`usage.${u}`)}
           </span>
         ))}
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded border bg-orange-100 border-orange-400 text-orange-950 font-semibold">
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-dashed border-orange-400 bg-orange-100 text-orange-950 font-semibold">
           <Wrench className="w-3 h-3" />
           <span>{t("cal.maintenanceBlock")}</span>
         </span>
-      </div>
+      </SurfaceCard>
 
       {/* Grid View */}
       <div
@@ -313,15 +335,21 @@ export function LiveCalendarClient() {
           });
 
           return (
-            <div
+            <SurfaceCard
               key={dk}
-              className="bg-white rounded-xl border border-slate-200 p-3 min-h-[140px] flex flex-col gap-2"
+              className="p-3 min-h-[150px] flex flex-col gap-2"
             >
               <div className="flex items-center justify-between border-b border-slate-100 pb-1.5">
                 <span className="text-xs font-bold text-slate-800">
-                  {day.toLocaleDateString(locale, { weekday: "short", day: "numeric", month: "short" })}
+                  {day.toLocaleDateString(locale, {
+                    weekday: "short",
+                    day: "numeric",
+                    month: "short",
+                  })}
                 </span>
-                <span className="text-[11px] text-slate-400">{dayRes.length + dayMaint.length}</span>
+                <span className="text-[11px] font-semibold text-slate-400 ltr-code">
+                  {dayRes.length + dayMaint.length}
+                </span>
               </div>
 
               <div className="space-y-1.5 overflow-y-auto max-h-72">
@@ -330,7 +358,7 @@ export function LiveCalendarClient() {
                     key={m.id}
                     type="button"
                     onClick={() => setSelectedEvent({ kind: "maint", item: m })}
-                    className="w-full text-start p-2 rounded-lg border-2 border-dashed border-orange-400 bg-orange-50 hover:bg-orange-100 text-xs cursor-pointer"
+                    className="w-full text-start p-2 rounded-xl border border-dashed border-orange-400 bg-orange-50 hover:bg-orange-100 text-xs ui-transition cursor-pointer"
                   >
                     <div className="flex items-center gap-1 font-bold text-orange-950">
                       <Wrench className="w-3 h-3 shrink-0" />
@@ -339,8 +367,15 @@ export function LiveCalendarClient() {
                     </div>
                     <div className="text-[11px] text-orange-900 truncate">{m.description}</div>
                     <div className="text-[10px] text-orange-700 ltr-code">
-                      {new Date(m.scheduledStart).toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" })} →{" "}
-                      {new Date(m.scheduledEnd).toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" })}
+                      {new Date(m.scheduledStart).toLocaleTimeString(locale, {
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}{" "}
+                      →{" "}
+                      {new Date(m.scheduledEnd).toLocaleTimeString(locale, {
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}
                     </div>
                   </button>
                 ))}
@@ -350,92 +385,104 @@ export function LiveCalendarClient() {
                     key={r.id}
                     type="button"
                     onClick={() => setSelectedEvent({ kind: "res", item: r })}
-                    className={`w-full text-start p-2 rounded-lg border text-xs cursor-pointer hover:opacity-90 ${
+                    className={`w-full text-start p-2 rounded-xl border text-xs ui-transition cursor-pointer hover:brightness-95 ${
                       USAGE_COLORS[r.usageType] || USAGE_COLORS.FREE_USE
                     } ${r.status === "REQUESTED" ? "border-dashed opacity-85" : ""}`}
                   >
                     <div className="flex items-center justify-between gap-1 font-bold">
                       <span className="ltr-code">{r.room.code}</span>
                       <span className="text-[10px] ltr-code">
-                        {new Date(r.startTime).toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" })}
+                        {new Date(r.startTime).toLocaleTimeString(locale, {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })}
                       </span>
                     </div>
-                    <div className="font-medium truncate">{r.purpose}</div>
+                    <div className="font-semibold truncate">{r.purpose}</div>
                     <div className="text-[10px] opacity-80 truncate">
-                      {t(`resStatus.${r.status}`)} · {r.requester.fullName}
+                      {t(`resStatus.${r.status}`)}
+                      {r.requester ? ` · ${r.requester.fullName}` : ""}
                     </div>
                   </button>
                 ))}
               </div>
-            </div>
+            </SurfaceCard>
           );
         })}
       </div>
 
-      {/* Event Detail Modal */}
-      {selectedEvent && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl max-w-md w-full p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold px-2 py-0.5 rounded bg-slate-100 ltr-code">
-                {selectedEvent.kind === "res"
-                  ? selectedEvent.item.referenceCode
-                  : selectedEvent.item.ticketNumber}
+      {/* Liquid Glass Event Detail Modal */}
+      <GlassModal
+        open={Boolean(selectedEvent)}
+        onClose={() => setSelectedEvent(null)}
+        maxWidth="max-w-md"
+        badge={
+          selectedEvent ? (
+            <span className="inline-block text-xs font-bold px-2 py-0.5 rounded-md bg-slate-900/[0.06] text-slate-800 ltr-code">
+              {selectedEvent.kind === "res"
+                ? selectedEvent.item.referenceCode
+                : selectedEvent.item.ticketNumber}
+            </span>
+          ) : null
+        }
+        title={
+          selectedEvent
+            ? selectedEvent.kind === "res"
+              ? selectedEvent.item.purpose
+              : t("cal.maintenanceBlock")
+            : undefined
+        }
+      >
+        {selectedEvent?.kind === "res" && (
+          <div className="space-y-3 text-sm">
+            <div className="flex items-center gap-2">
+              <StatusBadge kind="reservation" value={selectedEvent.item.status} />
+              <span className="text-xs font-medium text-slate-600">
+                {t(`usage.${selectedEvent.item.usageType}`)}
               </span>
-              <button
-                type="button"
-                onClick={() => setSelectedEvent(null)}
-                className="p-1 text-slate-500 hover:text-slate-900"
-              >
-                <X className="w-5 h-5" />
-              </button>
             </div>
-
-            {selectedEvent.kind === "res" ? (
-              <div className="space-y-2 text-sm">
-                <h3 className="font-bold text-slate-900">{selectedEvent.item.purpose}</h3>
-                <div className="flex items-center gap-2">
-                  <StatusBadge kind="reservation" value={selectedEvent.item.status} />
-                  <span className="text-xs text-slate-600">{t(`usage.${selectedEvent.item.usageType}`)}</span>
-                </div>
-                <div className="text-xs text-slate-600">
-                  <span className="ltr-code font-semibold">{selectedEvent.item.room.code}</span> —{" "}
-                  {pickName(selectedEvent.item.room)}
-                </div>
-                <div className="text-xs text-slate-600 ltr-code">
-                  {new Date(selectedEvent.item.startTime).toLocaleString(locale, { dateStyle: "short", timeStyle: "short" })} →{" "}
-                  {new Date(selectedEvent.item.endTime).toLocaleTimeString(locale, { timeStyle: "short" })}
-                </div>
-                <div className="pt-2">
-                  <Link
-                    href={`/reservations/${selectedEvent.item.id}`}
-                    className="inline-block px-4 py-2 rounded-lg bg-blue-600 text-white text-xs font-semibold"
-                  >
-                    {t("common.details")}
-                  </Link>
-                </div>
-              </div>
-            ) : (
-              <div className="space-y-2 text-sm">
-                <h3 className="font-bold text-orange-950">{t("cal.maintenanceBlock")}</h3>
-                <StatusBadge kind="maintenance" value={selectedEvent.item.status} />
-                <p className="text-xs text-slate-700">{selectedEvent.item.description}</p>
-                <div className="text-xs text-slate-600">
-                  <span className="ltr-code font-semibold">{selectedEvent.item.room.code}</span>
-                </div>
-                <div className="pt-2">
-                  <Link
-                    href={`/maintenance/${selectedEvent.item.id}`}
-                    className="inline-block px-4 py-2 rounded-lg bg-orange-600 text-white text-xs font-semibold"
-                  >
-                    {t("common.details")}
-                  </Link>
-                </div>
+            <div className="text-xs text-slate-700">
+              <span className="ltr-code font-bold text-slate-900">
+                {selectedEvent.item.room.code}
+              </span>{" "}
+              — {pickName(selectedEvent.item.room)}
+            </div>
+            <div className="text-xs text-slate-600 ltr-code">
+              {new Date(selectedEvent.item.startTime).toLocaleString(locale, {
+                dateStyle: "short",
+                timeStyle: "short",
+              })}{" "}
+              →{" "}
+              {new Date(selectedEvent.item.endTime).toLocaleTimeString(locale, {
+                timeStyle: "short",
+              })}
+            </div>
+            {selectedEvent.item.requester && (
+              <div className="pt-2">
+                <ButtonLink href={`/reservations/${selectedEvent.item.id}`} variant="primary" size="sm">
+                  {t("common.details")}
+                </ButtonLink>
               </div>
             )}
           </div>
-        </div>
-      )}
+        )}
+        {selectedEvent?.kind === "maint" && (
+          <div className="space-y-3 text-sm">
+            <StatusBadge kind="maintenance" value={selectedEvent.item.status} />
+            <p className="text-xs text-slate-700">{selectedEvent.item.description}</p>
+            <div className="text-xs text-slate-600">
+              <span className="ltr-code font-bold text-slate-900">
+                {selectedEvent.item.room.code}
+              </span>
+            </div>
+            <div className="pt-2">
+              <ButtonLink href={`/maintenance/${selectedEvent.item.id}`} variant="warning" size="sm">
+                {t("common.details")}
+              </ButtonLink>
+            </div>
+          </div>
+        )}
+      </GlassModal>
     </div>
   );
 }

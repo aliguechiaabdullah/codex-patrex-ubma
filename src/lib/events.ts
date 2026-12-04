@@ -6,7 +6,8 @@ export interface PatrexRealtimeEvent {
     | "reservation.updated"
     | "maintenance.updated"
     | "notification.created"
-    | "settings.updated";
+    | "settings.updated"
+    | "room.allocationUpdated";
   roomId?: string;
   reservationId?: string;
   ticketId?: string;

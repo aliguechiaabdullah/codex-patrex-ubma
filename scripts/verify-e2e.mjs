@@ -156,7 +156,14 @@ async function main() {
     const pageFac = await ctxFac.newPage();
     await login(pageFac, "faculty@patrex.local");
     await pageFac.goto(`${BASE_URL}/arbitration`, { waitUntil: "networkidle" });
-    await pageFac.waitForSelector("text=Examen Final Réseaux E2E", { timeout: 10000 });
+    try {
+      await pageFac.waitForSelector("text=Examen Final Réseaux E2E", { timeout: 10000 });
+    } catch (e) {
+      const bodyTxt = await pageFac.textContent("body");
+      const apiData = await pageFac.evaluate(() => fetch("/api/reservations?scope=arbitration").then((r) => r.text()));
+      console.error("[DEBUG /arbitration]", bodyTxt?.slice(0, 400), apiData);
+      throw e;
+    }
     await pageFac.click("button:has-text('Approuver le déplacement'), button:has-text('Approve displacement')");
     await pageFac.waitForTimeout(800);
 

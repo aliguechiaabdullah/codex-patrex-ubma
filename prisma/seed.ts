@@ -52,6 +52,7 @@ export async function runSeed() {
     prisma.conditionFinding.deleteMany(),
     prisma.conditionReport.deleteMany(),
     prisma.propertyPlan.deleteMany(),
+    prisma.roomAllocationHistory.deleteMany(),
     prisma.room.deleteMany(),
     prisma.floor.deleteMany(),
     prisma.block.deleteMany(),
@@ -64,7 +65,7 @@ export async function runSeed() {
     prisma.university.deleteMany(),
   ]);
 
-  // 1. University & Faculty
+  // 1. University & Faculties (Faculty A: FAC-SI, Faculty B: FAC-SCI)
   const uni = await prisma.university.create({
     data: {
       code: "UBMA",
@@ -75,92 +76,158 @@ export async function runSeed() {
     },
   });
 
-  const faculty = await prisma.faculty.create({
-    data: {
-      universityId: uni.id,
-      code: "FAC-SI",
-      name: "Faculté des Sciences de l'Ingéniorat",
-      nameEn: "Faculty of Engineering Sciences",
-      nameAr: "كلية علوم الهندسة",
-    },
-  });
+  const [faculty, facultyB] = await Promise.all([
+    prisma.faculty.create({
+      data: {
+        universityId: uni.id,
+        code: "FAC-SI",
+        name: "Faculté des Sciences de l'Ingéniorat",
+        nameEn: "Faculty of Engineering Sciences",
+        nameAr: "كلية علوم الهندسة",
+      },
+    }),
+    prisma.faculty.create({
+      data: {
+        universityId: uni.id,
+        code: "FAC-SCI",
+        name: "Faculté des Sciences",
+        nameEn: "Faculty of Sciences",
+        nameAr: "كلية العلوم",
+      },
+    }),
+  ]);
 
-  // 2. Organizational Units
-  const [unitInfo, unitMeca, unitLabIa, unitService, unitFaculty, unitRectorate] =
-    await Promise.all([
-      prisma.organizationalUnit.create({
-        data: {
-          facultyId: faculty.id,
-          code: "DEPT-INFO",
-          name: "Département Informatique",
-          nameEn: "Computer Science Department",
-          nameAr: "قسم الإعلام الآلي",
-          type: "DEPARTMENT",
-        },
-      }),
-      prisma.organizationalUnit.create({
-        data: {
-          facultyId: faculty.id,
-          code: "DEPT-MECA",
-          name: "Département Génie Mécanique",
-          nameEn: "Mechanical Engineering Department",
-          nameAr: "قسم الهندسة الميكانيكية",
-          type: "DEPARTMENT",
-        },
-      }),
-      prisma.organizationalUnit.create({
-        data: {
-          facultyId: faculty.id,
-          code: "LAB-IA",
-          name: "Laboratoire Systèmes Intelligents & IA",
-          nameEn: "Intelligent Systems & AI Lab",
-          nameAr: "مخبر الأنظمة الذكية والذكاء الاصطناعي",
-          type: "LAB",
-        },
-      }),
-      prisma.organizationalUnit.create({
-        data: {
-          facultyId: faculty.id,
-          code: "SRV-PATRIMOINE",
-          name: "Service Patrimoine & Maintenance (ATS)",
-          nameEn: "Campus Property & Maintenance Office (ATS)",
-          nameAr: "مصلحة الممتلكات والصيانة",
-          type: "SERVICE",
-        },
-      }),
-      prisma.organizationalUnit.create({
-        data: {
-          facultyId: faculty.id,
-          code: "DEC-SI",
-          name: "Décanat Faculté SI",
-          nameEn: "Engineering Faculty Deanery",
-          nameAr: "عمادة كلية علوم الهندسة",
-          type: "FACULTY_ADMIN",
-        },
-      }),
-      prisma.organizationalUnit.create({
-        data: {
-          facultyId: faculty.id,
-          code: "RECTORAT",
-          name: "Rectorat de l'Université",
-          nameEn: "University Rectorate",
-          nameAr: "رئاسة الجامعة",
-          type: "RECTORATE",
-        },
-      }),
-    ]);
+  // 2. Organizational Units across Faculty A & Faculty B
+  const [
+    unitInfo,
+    unitMeca,
+    unitLabIa,
+    unitService,
+    unitFaculty,
+    unitRectorate,
+    unitMath,
+    unitPhys,
+    unitServiceB,
+    unitFacultyB,
+  ] = await Promise.all([
+    prisma.organizationalUnit.create({
+      data: {
+        facultyId: faculty.id,
+        code: "DEPT-INFO",
+        name: "Département Informatique",
+        nameEn: "Computer Science Department",
+        nameAr: "قسم الإعلام الآلي",
+        type: "DEPARTMENT",
+      },
+    }),
+    prisma.organizationalUnit.create({
+      data: {
+        facultyId: faculty.id,
+        code: "DEPT-MECA",
+        name: "Département Génie Mécanique",
+        nameEn: "Mechanical Engineering Department",
+        nameAr: "قسم الهندسة الميكانيكية",
+        type: "DEPARTMENT",
+      },
+    }),
+    prisma.organizationalUnit.create({
+      data: {
+        facultyId: faculty.id,
+        code: "LAB-IA",
+        name: "Laboratoire Systèmes Intelligents & IA",
+        nameEn: "Intelligent Systems & AI Lab",
+        nameAr: "مخبر الأنظمة الذكية والذكاء الاصطناعي",
+        type: "LAB",
+      },
+    }),
+    prisma.organizationalUnit.create({
+      data: {
+        facultyId: faculty.id,
+        code: "SRV-PATRIMOINE",
+        name: "Service Patrimoine & Maintenance (ATS Fac. SI)",
+        nameEn: "Property & Maintenance Office (Eng. Faculty ATS)",
+        nameAr: "مصلحة الممتلكات والصيانة (كلية الهندسة)",
+        type: "SERVICE",
+      },
+    }),
+    prisma.organizationalUnit.create({
+      data: {
+        facultyId: faculty.id,
+        code: "DEC-SI",
+        name: "Décanat Faculté SI (Faculté A)",
+        nameEn: "Engineering Faculty Deanery (Faculty A)",
+        nameAr: "عمادة كلية علوم الهندسة (الكلية أ)",
+        type: "FACULTY_ADMIN",
+      },
+    }),
+    prisma.organizationalUnit.create({
+      data: {
+        facultyId: faculty.id,
+        code: "RECTORAT",
+        name: "Rectorat de l'Université",
+        nameEn: "University Rectorate",
+        nameAr: "رئاسة الجامعة",
+        type: "RECTORATE",
+      },
+    }),
+    prisma.organizationalUnit.create({
+      data: {
+        facultyId: facultyB.id,
+        code: "DEPT-MATH",
+        name: "Département Mathématiques",
+        nameEn: "Mathematics Department",
+        nameAr: "قسم الرياضيات",
+        type: "DEPARTMENT",
+      },
+    }),
+    prisma.organizationalUnit.create({
+      data: {
+        facultyId: facultyB.id,
+        code: "DEPT-PHYS",
+        name: "Département Physique",
+        nameEn: "Physics Department",
+        nameAr: "قسم الفيزياء",
+        type: "DEPARTMENT",
+      },
+    }),
+    prisma.organizationalUnit.create({
+      data: {
+        facultyId: facultyB.id,
+        code: "SRV-SCI",
+        name: "Service Maintenance (ATS Fac. Sciences)",
+        nameEn: "Maintenance Office (Sciences Faculty ATS)",
+        nameAr: "مصلحة الصيانة (كلية العلوم)",
+        type: "SERVICE",
+      },
+    }),
+    prisma.organizationalUnit.create({
+      data: {
+        facultyId: facultyB.id,
+        code: "DEC-SCI",
+        name: "Décanat Faculté Sciences (Faculté B)",
+        nameEn: "Sciences Faculty Deanery (Faculty B)",
+        nameAr: "عمادة كلية العلوم (الكلية ب)",
+        type: "FACULTY_ADMIN",
+      },
+    }),
+  ]);
 
-  // 3. Users (all 7 roles + extra cross-dept accounts)
+  // 3. Users (all roles across Faculty A & Faculty B)
   const pwHash = await bcrypt.hash("Patrex2026!", 10);
 
   const [
     studentUser,
     teacherUser,
     teacherMecaUser,
+    teacherMathUser,
     atsUser,
     atsMecaUser,
+    atsBUser,
     deptHeadUser,
+    deptMecaHeadUser,
+    deptMathHeadUser,
     facultyUser,
+    facultyBUser,
     rectorateUser,
     labDirectorUser,
   ] = await Promise.all([
@@ -196,9 +263,19 @@ export async function runSeed() {
     }),
     prisma.user.create({
       data: {
+        email: "teacher.math@patrex.local",
+        passwordHash: pwHash,
+        fullName: "Dr. Amine Boubekeur",
+        fullNameAr: "د. أمين بوبكر",
+        role: "TEACHER",
+        unitId: unitMath.id,
+      },
+    }),
+    prisma.user.create({
+      data: {
         email: "ats@patrex.local",
         passwordHash: pwHash,
-        fullName: "Nabil Mansouri (ATS)",
+        fullName: "Nabil Mansouri (ATS Fac. SI)",
         fullNameAr: "نبيل منصوري",
         role: "ATS_STAFF",
         unitId: unitService.id,
@@ -216,9 +293,19 @@ export async function runSeed() {
     }),
     prisma.user.create({
       data: {
+        email: "ats.b@patrex.local",
+        passwordHash: pwHash,
+        fullName: "Tariq Khelifa (ATS Fac. Sciences)",
+        fullNameAr: "طارق خليفة",
+        role: "ATS_STAFF",
+        unitId: unitServiceB.id,
+      },
+    }),
+    prisma.user.create({
+      data: {
         email: "dept.info@patrex.local",
         passwordHash: pwHash,
-        fullName: "Pr. Adel Ferhat",
+        fullName: "Pr. Adel Ferhat (Chef Dép. Info)",
         fullNameAr: "أ.د عادل فرحات",
         role: "DEPT_HEAD",
         unitId: unitInfo.id,
@@ -226,12 +313,42 @@ export async function runSeed() {
     }),
     prisma.user.create({
       data: {
+        email: "dept.meca@patrex.local",
+        passwordHash: pwHash,
+        fullName: "Pr. Salim Belaid (Chef Dép. Méca)",
+        fullNameAr: "أ.د سليم بلعيد",
+        role: "DEPT_HEAD",
+        unitId: unitMeca.id,
+      },
+    }),
+    prisma.user.create({
+      data: {
+        email: "dept.math@patrex.local",
+        passwordHash: pwHash,
+        fullName: "Pr. Houda Gharbi (Chef Dép. Math)",
+        fullNameAr: "أ.د هدى غربي",
+        role: "DEPT_HEAD",
+        unitId: unitMath.id,
+      },
+    }),
+    prisma.user.create({
+      data: {
         email: "faculty@patrex.local",
         passwordHash: pwHash,
-        fullName: "Pr. Nadia Hamdi (Doyenne)",
+        fullName: "Pr. Nadia Hamdi (Faculté A — SI)",
         fullNameAr: "أ.د نادية حمدي",
         role: "FACULTY",
         unitId: unitFaculty.id,
+      },
+    }),
+    prisma.user.create({
+      data: {
+        email: "faculty.b@patrex.local",
+        passwordHash: pwHash,
+        fullName: "Pr. Mourad Mansour (Faculté B — Sciences)",
+        fullNameAr: "أ.د مراد منصور",
+        role: "FACULTY",
+        unitId: unitFacultyB.id,
       },
     }),
     prisma.user.create({
@@ -256,12 +373,19 @@ export async function runSeed() {
     }),
   ]);
 
+  // Keep reference to heads to avoid unused variable lint if needed
+  void deptMecaHeadUser;
+  void deptMathHeadUser;
+  void facultyBUser;
+  void atsBUser;
+
   // 4. System Settings & API Clients (R2 & R6)
+  // Policy: No automatic approval on creation (autoApproveUsageTypes is empty; all requests start as REQUESTED)
   await prisma.systemSettings.create({
     data: {
       id: 1,
       priorityOrder: ["REGULAR_CLASS", "EXAM", "EVENT", "MEETING", "FREE_USE"],
-      autoApproveUsageTypes: ["REGULAR_CLASS"],
+      autoApproveUsageTypes: [],
       openingHour: "07:30",
       closingHour: "21:00",
       enforceOpeningHours: true,
@@ -285,7 +409,7 @@ export async function runSeed() {
         systemCode: "R6",
         keyHash: hashApiKey("patrex-r6-events-dev-key-2026"),
         keyPrefix: "patrex-r6",
-        defaultUserId: facultyUser.id,
+        defaultUserId: teacherMathUser.id,
       },
     }),
   ]);
@@ -293,6 +417,7 @@ export async function runSeed() {
   // 5. Buildings -> Blocks -> Floors
   const buildingsData = [
     {
+      facultyId: faculty.id,
       code: "BAT-A",
       name: "Bâtiment A — Sciences & Amphis",
       nameEn: "Building A — Sciences & Lecture Halls",
@@ -301,6 +426,7 @@ export async function runSeed() {
       totalAreaSqm: 4200,
     },
     {
+      facultyId: faculty.id,
       code: "BAT-B",
       name: "Bâtiment B — Informatique & Labos",
       nameEn: "Building B — Computer Science & Labs",
@@ -309,6 +435,7 @@ export async function runSeed() {
       totalAreaSqm: 3600,
     },
     {
+      facultyId: faculty.id,
       code: "BAT-C",
       name: "Bâtiment C — Conférences & Sport",
       nameEn: "Building C — Conferences & Sports",
@@ -316,14 +443,22 @@ export async function runSeed() {
       constructionYear: 2018,
       totalAreaSqm: 2900,
     },
+    {
+      facultyId: facultyB.id,
+      code: "BAT-D",
+      name: "Bâtiment D — Mathématiques & Physique",
+      nameEn: "Building D — Mathematics & Physics",
+      nameAr: "المبنى د — الرياضيات والفيزياء",
+      constructionYear: 2015,
+      totalAreaSqm: 3100,
+    },
   ];
 
-  const buildings: Array<{ id: string; code: string; floors: Array<{ id: string; blockId: string; levelNumber: number }> }> = [];
+  const buildings: Array<{ id: string; facultyId: string; code: string; floors: Array<{ id: string; blockId: string; levelNumber: number }> }> = [];
 
   for (const bd of buildingsData) {
     const b = await prisma.building.create({
       data: {
-        facultyId: faculty.id,
         ...bd,
         address: "Campus Sidi Amar, Annaba",
       },
@@ -346,12 +481,13 @@ export async function runSeed() {
     });
     buildings.push({
       id: b.id,
+      facultyId: b.facultyId,
       code: b.code,
       floors: [fl0, fl1, fl2],
     });
   }
 
-  // 6. Seed exactly 40 Rooms across all 6 types (including 2 in maintenance)
+  // 6. Seed 44 Rooms across Faculty A & Faculty B (including unallocated rooms & 2 in maintenance)
   interface RoomBlueprint {
     code: string;
     name: string;
@@ -365,7 +501,7 @@ export async function runSeed() {
     facilities: string[];
     wheelchair: boolean;
     freeUse: boolean;
-    unitId: string;
+    unitId: string | null;
     staffId: string;
     status: RoomStatus;
     condition: RoomCondition;
@@ -399,7 +535,7 @@ export async function runSeed() {
     { code: "B1-201", name: "Salle TD Multimédia", nameEn: "Multimedia TD Room B1-201", nameAr: "قاعة الوسائط المتعددة B1-201", type: "TD_TP", bIdx: 1, fIdx: 1, normalCap: 42, maxCap: 50, facilities: ["projector", "whiteboard", "ac", "sound_system", "wifi"], wheelchair: true, freeUse: true, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 78, year: 2015, value: 11200000 },
     { code: "B1-202", name: "Salle TD Algorithmique", nameEn: "Algorithms TD Room B1-202", nameAr: "قاعة الخوارزميات B1-202", type: "TD_TP", bIdx: 1, fIdx: 1, normalCap: 40, maxCap: 46, facilities: ["projector", "whiteboard", "ac", "wifi"], wheelchair: true, freeUse: true, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 72, year: 2012, value: 9800000 },
     { code: "B1-203", name: "Salle TD Compilation", nameEn: "Compilers TD Room B1-203", nameAr: "قاعة المترجمات B1-203", type: "TD_TP", bIdx: 1, fIdx: 1, normalCap: 35, maxCap: 40, facilities: ["projector", "whiteboard", "wifi"], wheelchair: false, freeUse: true, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 64, year: 2012, value: 8700000 },
-    { code: "B1-204", name: "Labo Recherche IA 1", nameEn: "AI Research Lab 1", nameAr: "مخبر أبحاث الذكاء الاصطناعي 1", type: "TEACHING_LAB", bIdx: 1, fIdx: 1, normalCap: 20, maxCap: 24, facilities: ["projector", "computers", "ac", "lab_benches", "wifi"], wheelchair: true, freeUse: false, unitId: unitLabIa.id, staffId: labDirectorUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 64, year: 2021, value: 18500000 },
+    { code: "B1-204", name: "Salle Projet & IA B1-204", nameEn: "Project & AI Room B1-204", nameAr: "قاعة المشاريع والذكاء الاصطناعي B1-204", type: "TEACHING_LAB", bIdx: 1, fIdx: 1, normalCap: 20, maxCap: 24, facilities: ["projector", "computers", "ac", "lab_benches", "wifi"], wheelchair: true, freeUse: false, unitId: null, staffId: atsUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 64, year: 2021, value: 18500000 },
     { code: "B2-101", name: "Labo Recherche IA 2", nameEn: "AI Research Lab 2", nameAr: "مخبر أبحاث الذكاء الاصطناعي 2", type: "TEACHING_LAB", bIdx: 1, fIdx: 2, normalCap: 18, maxCap: 22, facilities: ["projector", "computers", "ac", "wifi"], wheelchair: false, freeUse: false, unitId: unitLabIa.id, staffId: labDirectorUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 58, year: 2021, value: 16200000 },
     { code: "B2-102", name: "Labo Mécanique des Fluides", nameEn: "Fluid Mechanics Lab", nameAr: "مخبر ميكانيك الموائع", type: "TEACHING_LAB", bIdx: 1, fIdx: 2, normalCap: 24, maxCap: 28, facilities: ["lab_benches", "whiteboard", "wifi"], wheelchair: false, freeUse: false, unitId: unitMeca.id, staffId: atsMecaUser.id, status: "AVAILABLE", condition: "FAIR", areaSqm: 80, year: 2012, value: 15000000 },
     { code: "B2-103", name: "Labo Électronique & Capteurs", nameEn: "Electronics & Sensors Lab", nameAr: "مخبر الإلكترونيك والحساسات", type: "TEACHING_LAB", bIdx: 1, fIdx: 2, normalCap: 22, maxCap: 26, facilities: ["lab_benches", "projector", "whiteboard", "wifi"], wheelchair: false, freeUse: false, unitId: unitMeca.id, staffId: atsMecaUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 70, year: 2014, value: 13900000 },
@@ -407,23 +543,29 @@ export async function runSeed() {
     { code: "B2-105", name: "Salle Visio Labo IA", nameEn: "AI Lab Videoconf Room", nameAr: "قاعة المحاضرات المرئية لمخبر الذكاء", type: "VIDEOCONFERENCE", bIdx: 1, fIdx: 2, normalCap: 24, maxCap: 30, facilities: ["projector", "videoconf", "sound_system", "ac", "wifi"], wheelchair: false, freeUse: false, unitId: unitLabIa.id, staffId: labDirectorUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 56, year: 2022, value: 15800000 },
     { code: "B2-106", name: "Salle Co-Working Étudiants", nameEn: "Student Co-Working Room", nameAr: "فضاء العمل التشاركي للطلبة", type: "TD_TP", bIdx: 1, fIdx: 2, normalCap: 36, maxCap: 44, facilities: ["projector", "whiteboard", "ac", "wifi"], wheelchair: false, freeUse: true, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 72, year: 2020, value: 9900000 },
 
-    // Building C (12 rooms — includes 1 room in MAINTENANCE: C1-102)
-    { code: "C0-AUD", name: "Grand Auditorium Conférences", nameEn: "Main Conference Auditorium", nameAr: "قاعة المحاضرات الكبرى", type: "AMPHITHEATER", bIdx: 2, fIdx: 0, normalCap: 250, maxCap: 300, facilities: ["projector", "sound_system", "videoconf", "ac", "wifi"], wheelchair: true, freeUse: false, unitId: unitFaculty.id, staffId: atsUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 410, year: 2018, value: 65000000 },
-    { code: "C0-VISIO1", name: "Salle Visioconférence Centrale", nameEn: "Central Videoconference Room", nameAr: "قاعة التحاضر عن بعد المركزية", type: "VIDEOCONFERENCE", bIdx: 2, fIdx: 0, normalCap: 45, maxCap: 55, facilities: ["projector", "videoconf", "sound_system", "ac", "wifi"], wheelchair: true, freeUse: false, unitId: unitFaculty.id, staffId: atsUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 92, year: 2018, value: 21000000 },
+    // Building C (12 rooms — includes 1 room in MAINTENANCE: C1-102, and unallocated faculty pool rooms)
+    { code: "C0-AUD", name: "Grand Auditorium Conférences", nameEn: "Main Conference Auditorium", nameAr: "قاعة المحاضرات الكبرى", type: "AMPHITHEATER", bIdx: 2, fIdx: 0, normalCap: 250, maxCap: 300, facilities: ["projector", "sound_system", "videoconf", "ac", "wifi"], wheelchair: true, freeUse: false, unitId: null, staffId: atsUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 410, year: 2018, value: 65000000 },
+    { code: "C0-VISIO1", name: "Salle Visioconférence Centrale", nameEn: "Central Videoconference Room", nameAr: "قاعة التحاضر عن بعد المركزية", type: "VIDEOCONFERENCE", bIdx: 2, fIdx: 0, normalCap: 45, maxCap: 55, facilities: ["projector", "videoconf", "sound_system", "ac", "wifi"], wheelchair: true, freeUse: false, unitId: null, staffId: atsUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 92, year: 2018, value: 21000000 },
     { code: "C0-VISIO2", name: "Salle Visioconférence Bilingue", nameEn: "Bilingual Videoconference Room", nameAr: "قاعة التحاضر عن بعد الثنائية", type: "VIDEOCONFERENCE", bIdx: 2, fIdx: 0, normalCap: 30, maxCap: 36, facilities: ["projector", "videoconf", "sound_system", "ac", "wifi"], wheelchair: true, freeUse: false, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 68, year: 2018, value: 16500000 },
-    { code: "C0-SPORT1", name: "Gymnase Polyvalent", nameEn: "Multi-Sport Hall", nameAr: "القاعة الرياضية متعددة التخصصات", type: "SPORTS_SPACE", bIdx: 2, fIdx: 0, normalCap: 80, maxCap: 120, facilities: ["sound_system", "wifi"], wheelchair: true, freeUse: true, unitId: unitService.id, staffId: atsUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 620, year: 2018, value: 52000000 },
-    { code: "C0-SPORT2", name: "Salle Arts Martiaux & Fitness", nameEn: "Fitness & Martial Arts Studio", nameAr: "قاعة اللياقة والفنون القتالية", type: "SPORTS_SPACE", bIdx: 2, fIdx: 0, normalCap: 35, maxCap: 45, facilities: ["sound_system", "ac", "wifi"], wheelchair: true, freeUse: true, unitId: unitService.id, staffId: atsUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 190, year: 2019, value: 19000000 },
+    { code: "C0-SPORT1", name: "Gymnase Polyvalent", nameEn: "Multi-Sport Hall", nameAr: "القاعة الرياضية متعددة التخصصات", type: "SPORTS_SPACE", bIdx: 2, fIdx: 0, normalCap: 80, maxCap: 120, facilities: ["sound_system", "wifi"], wheelchair: true, freeUse: true, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 620, year: 2018, value: 52000000 },
+    { code: "C0-SPORT2", name: "Salle Arts Martiaux & Fitness", nameEn: "Fitness & Martial Arts Studio", nameAr: "قاعة اللياقة والفنون القتالية", type: "SPORTS_SPACE", bIdx: 2, fIdx: 0, normalCap: 35, maxCap: 45, facilities: ["sound_system", "ac", "wifi"], wheelchair: true, freeUse: true, unitId: unitMeca.id, staffId: atsMecaUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 190, year: 2019, value: 19000000 },
     { code: "C1-101", name: "Salle Séminaires C1-101", nameEn: "Seminar Room C1-101", nameAr: "قاعة الندوات C1-101", type: "TD_TP", bIdx: 2, fIdx: 1, normalCap: 40, maxCap: 50, facilities: ["projector", "whiteboard", "ac", "wifi"], wheelchair: true, freeUse: true, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 76, year: 2018, value: 10500000 },
-    { code: "C1-102", name: "Salle Séminaires C1-102 (Clim)", nameEn: "Seminar Room C1-102 (HVAC)", nameAr: "قاعة الندوات C1-102 (صيانة)", type: "TD_TP", bIdx: 2, fIdx: 1, normalCap: 40, maxCap: 48, facilities: ["projector", "whiteboard", "ac", "wifi"], wheelchair: true, freeUse: false, unitId: unitService.id, staffId: atsUser.id, status: "MAINTENANCE", condition: "FAIR", areaSqm: 74, year: 2018, value: 9800000 },
+    { code: "C1-102", name: "Salle Séminaires C1-102 (Clim)", nameEn: "Seminar Room C1-102 (HVAC)", nameAr: "قاعة الندوات C1-102 (صيانة)", type: "TD_TP", bIdx: 2, fIdx: 1, normalCap: 40, maxCap: 48, facilities: ["projector", "whiteboard", "ac", "wifi"], wheelchair: true, freeUse: false, unitId: unitMeca.id, staffId: atsUser.id, status: "MAINTENANCE", condition: "FAIR", areaSqm: 74, year: 2018, value: 9800000 },
     { code: "C1-103", name: "Salle Soutenances Master", nameEn: "Master Defense Room", nameAr: "قاعة مناقشة مذكرات الماستر", type: "MEETING_ROOM", bIdx: 2, fIdx: 1, normalCap: 25, maxCap: 32, facilities: ["projector", "whiteboard", "ac", "sound_system", "wifi"], wheelchair: true, freeUse: false, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 58, year: 2018, value: 9200000 },
-    { code: "C1-104", name: "Salle Soutenances Doctorat", nameEn: "PhD Defense Room", nameAr: "قاعة مناقشة أطروحات الدكتوراه", type: "MEETING_ROOM", bIdx: 2, fIdx: 1, normalCap: 35, maxCap: 44, facilities: ["projector", "videoconf", "sound_system", "ac", "wifi"], wheelchair: true, freeUse: false, unitId: unitFaculty.id, staffId: atsUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 78, year: 2018, value: 14500000 },
+    { code: "C1-104", name: "Salle Soutenances Doctorat", nameEn: "PhD Defense Room", nameAr: "قاعة مناقشة أطروحات الدكتوراه", type: "MEETING_ROOM", bIdx: 2, fIdx: 1, normalCap: 35, maxCap: 44, facilities: ["projector", "videoconf", "sound_system", "ac", "wifi"], wheelchair: true, freeUse: false, unitId: null, staffId: atsUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 78, year: 2018, value: 14500000 },
     { code: "C1-201", name: "Salle Réunion Conseil Faculté", nameEn: "Faculty Council Meeting Room", nameAr: "قاعة اجتماعات مجلس الكلية", type: "MEETING_ROOM", bIdx: 2, fIdx: 2, normalCap: 30, maxCap: 38, facilities: ["projector", "videoconf", "ac", "whiteboard", "wifi"], wheelchair: false, freeUse: false, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 72, year: 2018, value: 13000000 },
-    { code: "C1-202", name: "Salle Commission Pédagogique", nameEn: "Pedagogical Committee Room", nameAr: "قاعة اللجنة البيداغوجية", type: "MEETING_ROOM", bIdx: 2, fIdx: 2, normalCap: 20, maxCap: 26, facilities: ["projector", "whiteboard", "ac", "wifi"], wheelchair: false, freeUse: false, unitId: unitFaculty.id, staffId: atsUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 48, year: 2018, value: 7800000 },
+    { code: "C1-202", name: "Salle Commission Pédagogique", nameEn: "Pedagogical Committee Room", nameAr: "قاعة اللجنة البيداغوجية", type: "MEETING_ROOM", bIdx: 2, fIdx: 2, normalCap: 20, maxCap: 26, facilities: ["projector", "whiteboard", "ac", "wifi"], wheelchair: false, freeUse: false, unitId: null, staffId: atsUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 48, year: 2018, value: 7800000 },
     { code: "C1-203", name: "Espace Incubateur & Clubs", nameEn: "Campus Incubator & Clubs Space", nameAr: "فضاء الحاضنة والنوادي العلمية", type: "MEETING_ROOM", bIdx: 2, fIdx: 2, normalCap: 40, maxCap: 50, facilities: ["projector", "whiteboard", "ac", "wifi"], wheelchair: false, freeUse: true, unitId: unitInfo.id, staffId: atsUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 85, year: 2022, value: 12500000 },
+
+    // Building D (Faculty B — Sciences: 4 rooms)
+    { code: "D1-101", name: "Salle TD Mathématiques D1-101", nameEn: "Math TD Room D1-101", nameAr: "قاعة الرياضيات D1-101", type: "TD_TP", bIdx: 3, fIdx: 1, normalCap: 40, maxCap: 48, facilities: ["projector", "whiteboard", "ac", "wifi"], wheelchair: true, freeUse: true, unitId: unitMath.id, staffId: atsBUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 68, year: 2015, value: 9400000 },
+    { code: "D1-102", name: "Salle Réunion Dép. Math", nameEn: "Math Dept Meeting Room D1-102", nameAr: "قاعة اجتماعات قسم الرياضيات D1-102", type: "MEETING_ROOM", bIdx: 3, fIdx: 1, normalCap: 20, maxCap: 25, facilities: ["projector", "whiteboard", "wifi"], wheelchair: true, freeUse: false, unitId: unitMath.id, staffId: atsBUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 44, year: 2015, value: 6500000 },
+    { code: "D1-103", name: "Labo Physique Optique D1-103", nameEn: "Optics Physics Lab D1-103", nameAr: "مخبر الفيزياء البصرية D1-103", type: "TEACHING_LAB", bIdx: 3, fIdx: 1, normalCap: 24, maxCap: 28, facilities: ["lab_benches", "projector", "whiteboard", "wifi"], wheelchair: false, freeUse: false, unitId: unitPhys.id, staffId: atsBUser.id, status: "AVAILABLE", condition: "GOOD", areaSqm: 70, year: 2015, value: 13200000 },
+    { code: "D2-201", name: "Amphi Sciences D2-201", nameEn: "Sciences Lecture Hall D2-201", nameAr: "مدرج العلوم D2-201", type: "AMPHITHEATER", bIdx: 3, fIdx: 2, normalCap: 150, maxCap: 180, facilities: ["projector", "sound_system", "ac", "wifi"], wheelchair: true, freeUse: false, unitId: null, staffId: atsBUser.id, status: "AVAILABLE", condition: "EXCELLENT", areaSqm: 280, year: 2015, value: 36000000 },
   ];
 
-  if (blueprints.length !== 40) {
-    throw new Error(`Expected 40 rooms, got ${blueprints.length}`);
+  if (blueprints.length !== 44) {
+    throw new Error(`Expected 44 rooms, got ${blueprints.length}`);
   }
 
   const rooms = [];
@@ -437,6 +579,7 @@ export async function runSeed() {
         nameEn: bp.nameEn,
         nameAr: bp.nameAr,
         type: bp.type,
+        facultyId: b.facultyId,
         buildingId: b.id,
         blockId: fl.blockId,
         floorId: fl.id,
@@ -624,7 +767,7 @@ export async function runSeed() {
   ];
 
   const demoProtectedTomorrow = new Set(["A1-101", "A1-102", "A1-103", "A1-104", "B1-201", "B1-202"]);
-  const availableRooms = rooms.filter((r) => r.status === "AVAILABLE");
+  const availableRooms = rooms.filter((r) => r.status === "AVAILABLE" && r.responsibleUnitId !== null);
 
   const purposesByUsage: Record<UsageType, string[]> = {
     REGULAR_CLASS: ["Cours Algorithmique", "TD Systèmes d'Exploitation", "TP Bases de Données", "Cours Résistance des Matériaux", "TD Analyse Numérique"],
@@ -863,7 +1006,7 @@ export async function runSeed() {
   });
 
   console.log(
-    `[seed] Done! Seeded 1 faculty, 3 buildings, ${rooms.length} rooms, ${reservationsToCreate.length} reservations, ${ticketSpecs.length} tickets, 9 users.`
+    `[seed] Done! Seeded 2 faculties, 4 buildings, ${rooms.length} rooms, ${reservationsToCreate.length} reservations, ${ticketSpecs.length} tickets, 14 users.`
   );
 }
 

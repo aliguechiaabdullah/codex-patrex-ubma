@@ -1,14 +1,21 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { RoomCondition, RoomStatus, RoomType } from "@prisma/client";
+import { Prisma, RoomCondition, RoomStatus, RoomType } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
-import { canCreateOrEditRoom } from "@/lib/permissions";
+import { canAllocateRoom, canCreateRoomInFaculty, canRequestUsageType } from "@/lib/permissions";
 
 export async function GET(req: NextRequest) {
   const user = await getSessionUser();
   if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  if (user.role === "RECTORATE") {
+    return NextResponse.json(
+      { error: "Forbidden: Rectorate access is restricted to aggregate analytics" },
+      { status: 403 }
+    );
   }
 
   const sp = req.nextUrl.searchParams;
@@ -23,6 +30,8 @@ export async function GET(req: NextRequest) {
     : [];
   const wheelchairAccess = sp.get("wheelchairAccess") === "true";
   const freeUseOnly = sp.get("freeUseOnly") === "true";
+  const bookableOnly = sp.get("bookable") === "true";
+  const allocationFilter = sp.get("allocation") || ""; // "allocated" | "unallocated" | ""
   const startTimeStr = sp.get("startTime");
   const endTimeStr = sp.get("endTime");
   const availableOnly = sp.get("availableOnly") === "true";
@@ -36,8 +45,39 @@ export async function GET(req: NextRequest) {
     !Number.isNaN(endTime.getTime()) &&
     endTime > startTime;
 
+  // Enforce role scope on room reads:
+  // - FACULTY & ATS_STAFF: own faculty only
+  // - DEPT_HEAD: own department rooms in management view; only allocated rooms when searching bookable rooms
+  // - LAB_DIRECTOR: own unit in management view; allocated rooms when bookable
+  // - TEACHER / STUDENT: browses rooms (unallocated flagged non-requestable; bookable filter excludes unallocated)
+  const roleScopeWhere: Prisma.RoomWhereInput = {};
+  if (user.role === "FACULTY" || user.role === "ATS_STAFF") {
+    roleScopeWhere.facultyId = user.facultyId || "__none__";
+  } else if (user.role === "DEPT_HEAD" || user.role === "LAB_DIRECTOR") {
+    if (bookableOnly) {
+      roleScopeWhere.responsibleUnitId = { not: null };
+    } else {
+      roleScopeWhere.responsibleUnitId = user.unitId || "__none__";
+    }
+  } else if (bookableOnly) {
+    roleScopeWhere.responsibleUnitId = { not: null };
+  }
+
+  const allocationWhere: Prisma.RoomWhereInput =
+    allocationFilter === "unallocated"
+      ? { responsibleUnitId: null }
+      : allocationFilter === "allocated"
+        ? { responsibleUnitId: { not: null } }
+        : unitId === "UNALLOCATED"
+          ? { responsibleUnitId: null }
+          : unitId
+            ? { responsibleUnitId: unitId }
+            : {};
+
   const rooms = await prisma.room.findMany({
     where: {
+      ...roleScopeWhere,
+      ...allocationWhere,
       ...(q
         ? {
             OR: [
@@ -50,17 +90,17 @@ export async function GET(req: NextRequest) {
         : {}),
       ...(type ? { type } : {}),
       ...(buildingId ? { buildingId } : {}),
-      ...(unitId ? { responsibleUnitId: unitId } : {}),
       ...(minCapacity > 0 ? { maxCapacity: { gte: minCapacity } } : {}),
       ...(wheelchairAccess ? { wheelchairAccess: true } : {}),
       ...(freeUseOnly ? { freeUseEligible: true } : {}),
       ...(requiredEquipment.length > 0 ? { facilities: { hasEvery: requiredEquipment } } : {}),
     },
     include: {
+      faculty: { select: { id: true, code: true, name: true, nameEn: true, nameAr: true } },
       building: { select: { id: true, code: true, name: true, nameEn: true, nameAr: true } },
       block: { select: { id: true, code: true, name: true } },
       floor: { select: { id: true, levelNumber: true, label: true } },
-      responsibleUnit: { select: { id: true, code: true, name: true, nameEn: true, nameAr: true, type: true } },
+      responsibleUnit: { select: { id: true, code: true, name: true, nameEn: true, nameAr: true, type: true, facultyId: true } },
       responsibleStaff: { select: { id: true, fullName: true, email: true } },
     },
     orderBy: { code: "asc" },
@@ -105,21 +145,38 @@ export async function GET(req: NextRequest) {
             : busyRoomIds.has(r.id)
               ? "BOOKED"
               : "AVAILABLE";
+      const requestPerm = canRequestUsageType(
+        user,
+        user.role === "STUDENT" ? "FREE_USE" : "REGULAR_CLASS",
+        r
+      );
       return {
         ...r,
+        isAllocated: Boolean(r.responsibleUnitId),
+        requestable: requestPerm.allowed,
+        canAllocate: canAllocateRoom(user, r).allowed,
         slotAvailable: hasRange ? slotStatus === "AVAILABLE" : r.status === "AVAILABLE",
         slotStatus,
       };
     })
     .filter((r) => (!availableOnly ? true : r.slotAvailable));
 
-  // Also return reference lists for filters
-  const [buildings, units] = await Promise.all([
-    prisma.building.findMany({ orderBy: { code: "asc" } }),
-    prisma.organizationalUnit.findMany({ orderBy: { code: "asc" } }),
+  const buildingFilter =
+    user.role === "FACULTY" || user.role === "ATS_STAFF"
+      ? { facultyId: user.facultyId || "__none__" }
+      : {};
+  const unitFilter =
+    user.role === "FACULTY"
+      ? { facultyId: user.facultyId || "__none__", type: "DEPARTMENT" as const }
+      : { type: "DEPARTMENT" as const };
+
+  const [buildings, units, faculties] = await Promise.all([
+    prisma.building.findMany({ where: buildingFilter, orderBy: { code: "asc" } }),
+    prisma.organizationalUnit.findMany({ where: unitFilter, orderBy: { code: "asc" } }),
+    prisma.faculty.findMany({ orderBy: { code: "asc" } }),
   ]);
 
-  return NextResponse.json({ rooms: enriched, buildings, units });
+  return NextResponse.json({ rooms: enriched, buildings, units, faculties });
 }
 
 const roomSchema = z.object({
@@ -136,7 +193,7 @@ const roomSchema = z.object({
   facilities: z.array(z.string()).default([]),
   wheelchairAccess: z.boolean().default(false),
   freeUseEligible: z.boolean().default(false),
-  responsibleUnitId: z.string(),
+  responsibleUnitId: z.string().nullable().optional(),
   responsibleStaffId: z.string().nullable().optional(),
   status: z.nativeEnum(RoomStatus).default("AVAILABLE"),
   areaSqm: z.number().positive().default(60),
@@ -156,26 +213,56 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Invalid room payload", details: parsed.error.flatten() }, { status: 400 });
   }
 
-  if (!canCreateOrEditRoom(user, { responsibleUnitId: parsed.data.responsibleUnitId, responsibleStaffId: parsed.data.responsibleStaffId })) {
-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  const building = await prisma.building.findUnique({ where: { id: parsed.data.buildingId } });
+  if (!building) {
+    return NextResponse.json({ error: "Building not found" }, { status: 404 });
   }
 
-  const created = await prisma.room.create({
-    data: {
-      ...parsed.data,
-      nameEn: parsed.data.nameEn || parsed.data.name,
-      nameAr: parsed.data.nameAr || parsed.data.name,
-    },
-  });
+  if (!canCreateRoomInFaculty(user, building.facultyId)) {
+    return NextResponse.json({ error: "Forbidden: Faculty officer within own faculty required" }, { status: 403 });
+  }
 
-  await prisma.auditLog.create({
-    data: {
-      actorId: user.id,
-      action: "ROOM_CREATED",
-      entityType: "Room",
-      entityId: created.id,
-      details: { code: created.code },
-    },
+  const unitId = parsed.data.responsibleUnitId || null;
+  if (unitId) {
+    const unit = await prisma.organizationalUnit.findUnique({ where: { id: unitId } });
+    if (!unit) return NextResponse.json({ error: "Department not found" }, { status: 404 });
+    const allocPerm = canAllocateRoom(user, { facultyId: building.facultyId }, unit);
+    if (!allocPerm.allowed) {
+      return NextResponse.json({ error: "Cross-faculty or non-department allocation rejected", messageKey: allocPerm.reasonKey }, { status: 403 });
+    }
+  }
+
+  const created = await prisma.$transaction(async (tx) => {
+    const room = await tx.room.create({
+      data: {
+        ...parsed.data,
+        facultyId: building.facultyId,
+        responsibleUnitId: unitId,
+        nameEn: parsed.data.nameEn || parsed.data.name,
+        nameAr: parsed.data.nameAr || parsed.data.name,
+      },
+    });
+    if (unitId) {
+      await tx.roomAllocationHistory.create({
+        data: {
+          roomId: room.id,
+          fromUnitId: null,
+          toUnitId: unitId,
+          actorId: user.id,
+          reason: "Initial allocation on room creation",
+        },
+      });
+    }
+    await tx.auditLog.create({
+      data: {
+        actorId: user.id,
+        action: "ROOM_CREATED",
+        entityType: "Room",
+        entityId: room.id,
+        details: { code: room.code, facultyId: building.facultyId, responsibleUnitId: unitId },
+      },
+    });
+    return room;
   });
 
   return NextResponse.json({ room: created }, { status: 201 });

@@ -1,7 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
-import { canApproveR7Quote, canManageMaintenance, canViewMaintenanceCosts } from "@/lib/permissions";
+import {
+  canApproveR7Quote,
+  canManageMaintenance,
+  canReadMaintenanceTicket,
+  canViewMaintenanceCosts,
+} from "@/lib/permissions";
 import { findCompatibleAlternatives } from "@/lib/services/reservations";
 
 export async function GET(
@@ -35,13 +40,12 @@ export async function GET(
 
   if (!ticket) return NextResponse.json({ error: "Ticket not found" }, { status: 404 });
 
-  if ((user.role === "STUDENT" || user.role === "TEACHER") && ticket.reporterId !== user.id) {
+  if (!canReadMaintenanceTicket(user, ticket)) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
   const showCosts = canViewMaintenanceCosts(user, ticket.room);
 
-  // Compute suggested alternatives for affected reservations
   const affectedWithAlts = await Promise.all(
     ticket.affectedReservations.map(async (res) => {
       const alternatives = await findCompatibleAlternatives({
@@ -69,7 +73,7 @@ export async function GET(
     permissions: {
       canManage: canManageMaintenance(user, ticket.room),
       canViewCosts: showCosts,
-      canDecideR7: canApproveR7Quote(user),
+      canDecideR7: canApproveR7Quote(user, ticket.room),
     },
   });
 }

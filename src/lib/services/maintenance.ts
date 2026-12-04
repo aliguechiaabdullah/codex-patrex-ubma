@@ -6,7 +6,7 @@ import {
   UrgencyLevel,
 } from "@prisma/client";
 import { prisma } from "../prisma";
-import { canApproveR7Quote, canManageMaintenance, type SessionUser } from "../permissions";
+import { canApproveR7Quote, canManageMaintenance, canReportFault, type SessionUser } from "../permissions";
 import { createNotification } from "../notifications";
 import { emitPatrexEvent } from "../events";
 import { findCompatibleAlternatives, type AlternativeSlot } from "./reservations";
@@ -26,6 +26,10 @@ export async function createMaintenanceTicket(
     photoPath?: string | null;
   }
 ) {
+  if (!canReportFault(reporter)) {
+    return { ok: false, status: 403, messageKey: "errors.forbidden" };
+  }
+
   const room = await prisma.room.findUnique({ where: { id: input.roomId } });
   if (!room) {
     return { ok: false, status: 404, messageKey: "errors.roomNotFound" };
@@ -44,7 +48,7 @@ export async function createMaintenanceTicket(
         progressPercent: 0,
       },
       include: {
-        room: { select: { id: true, code: true, name: true, responsibleUnitId: true } },
+        room: { select: { id: true, code: true, name: true, facultyId: true, responsibleUnitId: true } },
         reporter: { select: { id: true, fullName: true, email: true } },
       },
     });
@@ -72,10 +76,11 @@ export async function createMaintenanceTicket(
     return created;
   });
 
-  // Notify ATS staff
+  // Notify ATS staff within the room's faculty
   const atsStaff = await prisma.user.findMany({
     where: {
-      role: { in: ["ATS_STAFF", "RECTORATE"] },
+      role: "ATS_STAFF",
+      unit: { facultyId: room.facultyId },
       isActive: true,
     },
     select: { id: true },
@@ -417,16 +422,15 @@ export async function decideR7Quote(
   decision: Exclude<R7Decision, "PENDING">,
   note?: string
 ) {
-  if (!canApproveR7Quote(actor)) {
-    return { ok: false, status: 403, messageKey: "errors.forbidden" };
-  }
-
   const ticket = await prisma.maintenanceTicket.findUnique({
     where: { id: ticketId },
     include: { room: true },
   });
   if (!ticket) {
     return { ok: false, status: 404, message: "Ticket not found" };
+  }
+  if (!canApproveR7Quote(actor, ticket.room)) {
+    return { ok: false, status: 403, messageKey: "errors.forbidden" };
   }
 
   const updated = await prisma.$transaction(async (tx) => {

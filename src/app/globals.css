@@ -1,29 +1,102 @@
 @import "tailwindcss";
 
+/*
+ * UBMA Institutional Design Tokens
+ * Derived directly from official UBMA emblem (public/brand/ubma-logo.png):
+ * - Emblem crimson (#D82820 / #B82018) -> contrast-checked primary #B91C1C (5.9:1 with #FFFFFF)
+ * - Emblem deep green (#007838) -> contrast-checked secondary #047857 (5.4:1 with #FFFFFF)
+ * - Emblem lettering charcoal -> #111827
+ */
 :root {
-  --patrex-navy: #0f172a;
-  --patrex-blue: #2563eb;
-  --patrex-bg: #f8fafc;
-  --patrex-surface: #ffffff;
-  --patrex-border: #e2e8f0;
+  --ubma-canvas: #f5f6f8;
+  --ubma-surface: #ffffff;
+  --ubma-surface-muted: #f1f3f5;
+  --ubma-ink: #111827;
+  --ubma-ink-muted: #4b5563;
+  --ubma-primary: #b91c1c;
+  --ubma-primary-hover: #991b1b;
+  --ubma-primary-soft: #fef2f2;
+  --ubma-secondary: #047857;
+  --ubma-secondary-soft: #ecfdf5;
+  --ubma-border: #e2e5ea;
+  --ubma-border-strong: #cbd2dc;
+  --ubma-focus: #b91c1c;
+  --ubma-shadow-card: 0 1px 2px rgba(17, 24, 39, 0.04), 0 4px 12px -4px rgba(17, 24, 39, 0.05);
+}
+
+html {
+  scroll-behavior: smooth;
 }
 
 body {
-  background-color: var(--patrex-bg);
-  color: var(--patrex-navy);
-  font-family: var(--font-geist-sans), "Noto Sans", "Noto Sans Arabic", system-ui, -apple-system, sans-serif;
+  min-height: 100vh;
+  color: var(--ubma-ink);
+  background-color: var(--ubma-canvas);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", "Noto Sans", "Noto Sans Arabic", system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
-/* Logical focus styles */
+/* Crisp institutional panels — solid readable surfaces, zero gratuitous glass blur */
+.surface-card {
+  background-color: var(--ubma-surface);
+  border: 1px solid var(--ubma-border);
+  box-shadow: var(--ubma-shadow-card);
+}
+
+.surface-inset {
+  background-color: var(--ubma-surface-muted);
+  border: 1px solid var(--ubma-border);
+}
+
+.ubma-nav-rail {
+  background-color: var(--ubma-surface);
+  border-inline-end: 1px solid var(--ubma-border);
+}
+
+.ubma-topbar {
+  background-color: var(--ubma-surface);
+  border-bottom: 1px solid var(--ubma-border);
+}
+
+.ubma-modal {
+  background-color: var(--ubma-surface);
+  border: 1px solid var(--ubma-border-strong);
+  box-shadow: 0 20px 50px -12px rgba(17, 24, 39, 0.22);
+}
+
+/* Subtle transition utility */
+.ui-transition {
+  transition-property: color, background-color, border-color, box-shadow, opacity;
+  transition-duration: 140ms;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Keyboard focus ring */
 :focus-visible {
-  outline: 2px solid #2563eb;
+  outline: 2px solid var(--ubma-focus);
   outline-offset: 2px;
 }
 
-/* Keep technical identifiers LTR even in RTL mode */
+/* Keep codes, room IDs, emails, and dates LTR even in Arabic RTL */
 .ltr-code {
   direction: ltr;
   unicode-bidi: isolate;
   display: inline-block;
+}
+
+td.ltr-code,
+th.ltr-code {
+  display: table-cell;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

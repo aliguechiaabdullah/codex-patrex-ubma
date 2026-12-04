@@ -9,6 +9,7 @@ import { prisma } from "../prisma";
 import {
   canApproveReservation,
   canArbitrateReservation,
+  canCancelReservation,
   canRequestUsageType,
   type SessionUser,
 } from "../permissions";
@@ -120,11 +121,12 @@ export async function findCompatibleAlternatives(params: {
   const limit = params.limit ?? 5;
   const alternatives: AlternativeSlot[] = [];
 
-  // 1) Other rooms at the same time
+  // 1) Other rooms at the same time (must be allocated to a department to be requestable)
   const candidateRooms = await db.room.findMany({
     where: {
       id: { not: params.excludedRoomId },
       status: "AVAILABLE",
+      responsibleUnitId: { not: null },
       maxCapacity: { gte: params.headcount },
       ...(params.requesterRole === "STUDENT" ? { freeUseEligible: true } : {}),
     },
@@ -257,7 +259,8 @@ export async function findCompatibleAlternatives(params: {
 
 export async function createReservation(
   user: SessionUser,
-  input: CreateReservationInput
+  input: CreateReservationInput,
+  options?: { isApiClient?: boolean }
 ): Promise<ServiceResult<{ reservation: unknown; arbitrationTriggered: boolean }>> {
   // Idempotency check (used by R2/R6 API and retries)
   if (input.idempotencyKey) {
@@ -324,12 +327,14 @@ export async function createReservation(
         return { ok: false, status: 400, code: "ROOM_INACTIVE", messageKey: "errors.roomInactive" };
       }
 
-      const rolePerm = canRequestUsageType(user, input.usageType, room);
+      const rolePerm = canRequestUsageType(user, input.usageType, room, {
+        isApiClient: options?.isApiClient,
+      });
       if (!rolePerm.allowed) {
         return {
           ok: false,
-          status: 403,
-          code: "FORBIDDEN_USAGE_TYPE",
+          status: rolePerm.code === "ROOM_UNALLOCATED" ? 409 : 403,
+          code: rolePerm.code || "FORBIDDEN_USAGE_TYPE",
           messageKey: rolePerm.reasonKey || "errors.forbidden",
         };
       }
@@ -430,11 +435,9 @@ export async function createReservation(
           };
         }
 
-        // Higher-priority booking triggers arbitration (NEVER silently cancels existing!)
-        const isCrossDepartment =
-          user.unitId !== overlappingConfirmed.requester.unitId ||
-          user.unitId !== room.responsibleUnitId;
-        const arbitrationScope = isCrossDepartment ? "FACULTY" : "DEPARTMENT";
+        // Higher-priority booking triggers arbitration for the room's assigned department head
+        // (NEVER silently cancels existing confirmed bookings or escalates to Faculty/Rectorate!)
+        const arbitrationScope = "DEPARTMENT";
 
         const created = await tx.reservation.create({
           data: {
@@ -469,10 +472,11 @@ export async function createReservation(
             actorId: user.id,
             action: "ARBITRATION_REQUESTED",
             toStatus: "REQUESTED",
-            note: `Higher priority (${input.usageType}) conflicts with ${overlappingConfirmed.referenceCode} (${overlappingConfirmed.usageType}). Routed to ${arbitrationScope}.`,
+            note: `Higher priority (${input.usageType}) conflicts with ${overlappingConfirmed.referenceCode} (${overlappingConfirmed.usageType}). Flagged for assigned department head (${room.responsibleUnit?.code ?? room.responsibleUnitId}).`,
             metadata: {
               targetReservationId: overlappingConfirmed.id,
               arbitrationScope,
+              responsibleUnitId: room.responsibleUnitId,
             },
           },
         });
@@ -487,6 +491,7 @@ export async function createReservation(
               roomCode: room.code,
               targetReservationId: overlappingConfirmed.id,
               arbitrationScope,
+              responsibleUnitId: room.responsibleUnitId,
             },
           },
         });
@@ -498,6 +503,7 @@ export async function createReservation(
             reservation: created,
             arbitrationTriggered: true,
             notifyExistingOwnerId: overlappingConfirmed.requesterId,
+            responsibleUnitId: room.responsibleUnitId,
             roomCode: room.code,
             existingRef: overlappingConfirmed.referenceCode,
             arbitrationScope,
@@ -505,14 +511,8 @@ export async function createReservation(
         };
       }
 
-      // No conflict -> determine auto-approval or requested
-      const shouldAutoApprove =
-        user.role !== "STUDENT" &&
-        settings.autoApproveUsageTypes.includes(input.usageType);
-
-      const initialStatus: ReservationStatus = shouldAutoApprove
-        ? "CONFIRMED"
-        : "REQUESTED";
+      // New policy: ALL request creations start strictly as REQUESTED (never CONFIRMED / no auto-approval bypass)
+      const initialStatus: ReservationStatus = "REQUESTED";
 
       const created = await tx.reservation.create({
         data: {
@@ -528,9 +528,9 @@ export async function createReservation(
           headcount: input.headcount,
           requiredEquipment: input.requiredEquipment,
           status: initialStatus,
-          qrToken: shouldAutoApprove ? crypto.randomUUID() : null,
-          decidedAt: shouldAutoApprove ? new Date() : null,
-          decisionReason: shouldAutoApprove ? "Auto-approved by system policy" : null,
+          qrToken: null,
+          decidedAt: null,
+          decisionReason: null,
           sourceSystem: input.sourceSystem || "WEB",
           idempotencyKey: input.idempotencyKey || null,
         },
@@ -544,21 +544,24 @@ export async function createReservation(
         data: {
           reservationId: created.id,
           actorId: user.id,
-          action: shouldAutoApprove ? "AUTO_CONFIRMED" : "REQUESTED",
+          action: "REQUESTED",
           toStatus: initialStatus,
-          note: shouldAutoApprove
-            ? "Auto-approved according to Rectorate policy"
-            : "Submitted for staff approval",
+          note: `Submitted (${input.sourceSystem || "WEB"}) for department head review (${room.responsibleUnit?.code ?? room.responsibleUnitId})`,
         },
       });
 
       await tx.auditLog.create({
         data: {
           actorId: user.id,
-          action: shouldAutoApprove ? "RESERVATION_AUTO_CONFIRMED" : "RESERVATION_REQUESTED",
+          action: "RESERVATION_REQUESTED",
           entityType: "Reservation",
           entityId: created.id,
-          details: { roomCode: room.code, usageType: input.usageType, sourceSystem: input.sourceSystem || "WEB" },
+          details: {
+            roomCode: room.code,
+            responsibleUnitId: room.responsibleUnitId,
+            usageType: input.usageType,
+            sourceSystem: input.sourceSystem || "WEB",
+          },
         },
       });
 
@@ -568,8 +571,9 @@ export async function createReservation(
         data: {
           reservation: created,
           arbitrationTriggered: false,
+          responsibleUnitId: room.responsibleUnitId,
           roomCode: room.code,
-          autoConfirmed: shouldAutoApprove,
+          autoConfirmed: false,
         },
       };
     });
@@ -582,6 +586,7 @@ export async function createReservation(
       reservation: { id: string; referenceCode: string; roomId: string };
       arbitrationTriggered: boolean;
       notifyExistingOwnerId?: string;
+      responsibleUnitId?: string | null;
       roomCode: string;
       existingRef?: string;
       arbitrationScope?: string;
@@ -589,16 +594,19 @@ export async function createReservation(
     };
 
     if (payload.arbitrationTriggered) {
-      // Notify Faculty/Rectorate arbitrators & existing owner
-      const arbitrators = await prisma.user.findMany({
-        where: {
-          role: payload.arbitrationScope === "FACULTY" ? { in: ["FACULTY", "RECTORATE"] } : { in: ["DEPT_HEAD", "FACULTY", "RECTORATE"] },
-          isActive: true,
-        },
-        select: { id: true },
-      });
+      // Notify assigned department head(s) & existing booking owner ONLY
+      const deptHeads = payload.responsibleUnitId
+        ? await prisma.user.findMany({
+            where: {
+              role: "DEPT_HEAD",
+              unitId: payload.responsibleUnitId,
+              isActive: true,
+            },
+            select: { id: true },
+          })
+        : [];
       await Promise.all([
-        ...arbitrators.map((arb) =>
+        ...deptHeads.map((arb) =>
           createNotification({
             userId: arb.id,
             type: "ARBITRATION_REQUIRED",
@@ -625,18 +633,30 @@ export async function createReservation(
             })
           : Promise.resolve(),
       ]);
-    } else if (payload.autoConfirmed) {
-      await createNotification({
-        userId: user.id,
-        type: "RESERVATION_CONFIRMED",
-        titleFr: `Réservation confirmée (${payload.reservation.referenceCode})`,
-        titleEn: `Reservation confirmed (${payload.reservation.referenceCode})`,
-        titleAr: `تم تأكيد الحجز (${payload.reservation.referenceCode})`,
-        bodyFr: `Votre réservation pour la salle ${payload.roomCode} est confirmée automatiquement.`,
-        bodyEn: `Your booking for room ${payload.roomCode} has been auto-confirmed.`,
-        bodyAr: `تم تأكيد حجزك للقاعة ${payload.roomCode} تلقائياً.`,
-        linkUrl: `/reservations/${payload.reservation.id}`,
+    } else if (payload.responsibleUnitId) {
+      const deptHeads = await prisma.user.findMany({
+        where: {
+          role: "DEPT_HEAD",
+          unitId: payload.responsibleUnitId,
+          isActive: true,
+        },
+        select: { id: true },
       });
+      await Promise.all(
+        deptHeads.map((head) =>
+          createNotification({
+            userId: head.id,
+            type: "RESERVATION_REQUESTED",
+            titleFr: `Nouvelle demande — ${payload.roomCode} (${payload.reservation.referenceCode})`,
+            titleEn: `New booking request — ${payload.roomCode} (${payload.reservation.referenceCode})`,
+            titleAr: `طلب حجز جديد — ${payload.roomCode} (${payload.reservation.referenceCode})`,
+            bodyFr: `Une demande de réservation pour ${payload.roomCode} attend votre décision.`,
+            bodyEn: `A booking request for ${payload.roomCode} is awaiting your approval.`,
+            bodyAr: `طلب حجز للقاعة ${payload.roomCode} بانتظار قراركم.`,
+            linkUrl: `/approvals`,
+          })
+        )
+      );
     }
 
     emitPatrexEvent({
@@ -687,8 +707,7 @@ export async function decideReservation(params: {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${existing.roomId}))`;
 
       if (params.decision === "CANCEL") {
-        const isOwner = existing.requesterId === params.actor.id;
-        if (!isOwner && !canApproveReservation(params.actor, existing.room)) {
+        if (!canCancelReservation(params.actor, existing)) {
           return { ok: false, status: 403, code: "FORBIDDEN", messageKey: "errors.forbidden" };
         }
         const updated = await tx.reservation.update({
@@ -1218,9 +1237,8 @@ export async function createWeeklyRecurrence(
     return { ok: false, status: 400, message: preview.error };
   }
 
-  const settings = await getSystemSettings();
-  const autoApprove =
-    user.role !== "STUDENT" && settings.autoApproveUsageTypes.includes(params.usageType);
+  // New policy: all occurrences start strictly as REQUESTED for department head review
+  const autoApprove = false;
 
   const bookedReservations: Array<{ id: string; referenceCode: string; date: string; status: string }> = [];
   const conflicts: RecurrenceOccurrenceCheck[] = [];

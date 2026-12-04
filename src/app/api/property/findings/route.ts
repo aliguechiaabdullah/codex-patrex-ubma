@@ -26,6 +26,14 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Invalid finding payload" }, { status: 400 });
   }
 
+  const [report, building] = await Promise.all([
+    prisma.conditionReport.findUnique({ where: { id: parsed.data.reportId }, select: { facultyId: true } }),
+    prisma.building.findUnique({ where: { id: parsed.data.buildingId }, select: { facultyId: true } }),
+  ]);
+  if (!report || !building || report.facultyId !== user.facultyId || building.facultyId !== user.facultyId) {
+    return NextResponse.json({ error: "Forbidden: cross-faculty property target" }, { status: 403 });
+  }
+
   const finding = await prisma.$transaction(async (tx) => {
     const created = await tx.conditionFinding.create({
       data: {

@@ -1,8 +1,15 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { BarChart3, Download, Info } from "lucide-react";
+import { BarChart3, Download, Eye } from "lucide-react";
 import { useI18n } from "./I18nProvider";
+import {
+  AlertBanner,
+  compactInputCls,
+  LoadingSkeleton,
+  PageHeader,
+  SurfaceCard,
+} from "./ui/Primitives";
 
 interface ReportData {
   month: string;
@@ -24,16 +31,63 @@ interface ReportData {
     availableHours: number;
     occupancyRate: number;
   }>;
-  underusedRooms: Array<{ roomId: string; code: string; name: string; nameEn: string; nameAr: string; occupancyRate: number }>;
+  underusedRooms: Array<{
+    roomId: string;
+    code: string;
+    name: string;
+    nameEn: string;
+    nameAr: string;
+    occupancyRate: number;
+  }>;
   peakHours: Array<{ hour: string; bookedRoomHours: number }>;
+}
+
+interface RectorateAnalytics {
+  month: string;
+  totalRooms: number;
+  allocatedRooms: number;
+  unallocatedRooms: number;
+  averageOccupancyRate: number;
+  byFaculty: Array<{
+    facultyId: string;
+    code: string;
+    name: string;
+    nameEn: string;
+    nameAr: string;
+    totalRooms: number;
+    allocatedRooms: number;
+    bookedHours: number;
+    occupancyRate: number;
+  }>;
+  byBuilding: Array<{
+    buildingId: string;
+    code: string;
+    name: string;
+    nameEn: string;
+    nameAr: string;
+    totalRooms: number;
+    bookedHours: number;
+    occupancyRate: number;
+  }>;
+  maintenanceCounts: {
+    total: number;
+    REPORTED: number;
+    SCHEDULED: number;
+    IN_PROGRESS: number;
+    ACCEPTED: number;
+    CLOSED: number;
+  };
 }
 
 export function ReportsClient() {
   const { t, locale, pickName } = useI18n();
   const [month, setMonth] = useState(() => new Date().toISOString().slice(0, 7));
   const [buildingId, setBuildingId] = useState("");
-  const [buildings, setBuildings] = useState<Array<{ id: string; name: string; nameEn: string; nameAr: string }>>([]);
+  const [buildings, setBuildings] = useState<
+    Array<{ id: string; name: string; nameEn: string; nameAr: string }>
+  >([]);
   const [report, setReport] = useState<ReportData | null>(null);
+  const [rectorateAnalytics, setRectorateAnalytics] = useState<RectorateAnalytics | null>(null);
   const [loading, setLoading] = useState(true);
 
   const load = useCallback(async () => {
@@ -43,8 +97,14 @@ export function ReportsClient() {
     const res = await fetch(`/api/reports/occupancy?${params.toString()}`);
     if (res.ok) {
       const data = await res.json();
-      setReport(data.report);
-      setBuildings(data.buildings || []);
+      if (data.role === "RECTORATE" && data.analytics) {
+        setRectorateAnalytics(data.analytics);
+        setReport(null);
+      } else {
+        setReport(data.report || null);
+        setBuildings(data.buildings || []);
+        setRectorateAnalytics(null);
+      }
     }
     setLoading(false);
   }, [month, buildingId, locale]);
@@ -63,101 +123,184 @@ export function ReportsClient() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <BarChart3 className="w-6 h-6 text-blue-600" />
-          <h1 className="text-xl sm:text-2xl font-bold text-slate-900">{t("rep.title")}</h1>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <a
-            href={exportUrl("csv")}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold"
-          >
-            <Download className="w-4 h-4" />
-            <span>{t("rep.exportCsv")}</span>
-          </a>
-          <a
-            href={exportUrl("pdf")}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold"
-          >
-            <Download className="w-4 h-4" />
-            <span>{t("rep.exportPdf")}</span>
-          </a>
-        </div>
-      </div>
+      <PageHeader
+        leading={
+          <div className="w-10 h-10 rounded-lg bg-[#FEF2F2] text-[#B91C1C] flex items-center justify-center shrink-0">
+            <BarChart3 className="w-5 h-5" />
+          </div>
+        }
+        title={t("rep.title")}
+        actions={
+          rectorateAnalytics ? (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F1F3F5] border border-[#CBD2DC] text-xs font-semibold text-[#374151]">
+              <Eye className="w-3.5 h-3.5 text-[#4B5563]" />
+              <span>{t("dash.readonlyBadge")}</span>
+            </span>
+          ) : (
+            <>
+              <a
+                href={exportUrl("csv")}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#CBD2DC] bg-white hover:bg-[#F9FAFB] text-[#111827] text-xs font-semibold ui-transition"
+              >
+                <Download className="w-4 h-4" />
+                <span>{t("rep.exportCsv")}</span>
+              </a>
+              <a
+                href={exportUrl("pdf")}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-semibold ui-transition"
+              >
+                <Download className="w-4 h-4" />
+                <span>{t("rep.exportPdf")}</span>
+              </a>
+            </>
+          )
+        }
+      />
 
-      <div className="bg-white rounded-xl border border-slate-200 p-4 flex flex-wrap items-end gap-4">
+      <SurfaceCard className="p-4 flex flex-wrap items-end gap-4">
         <div>
-          <label className="block text-xs font-medium text-slate-600 mb-1">{t("rep.month")}</label>
+          <label className="block text-[11px] font-semibold text-[#4B5563] mb-1">
+            {t("rep.month")}
+          </label>
           <input
             type="month"
             value={month}
             onChange={(e) => setMonth(e.target.value)}
-            className="px-3 py-1.5 rounded-lg border border-slate-300 text-sm"
+            className={compactInputCls}
           />
         </div>
-        <div>
-          <label className="block text-xs font-medium text-slate-600 mb-1">{t("common.building")}</label>
-          <select
-            value={buildingId}
-            onChange={(e) => setBuildingId(e.target.value)}
-            className="px-3 py-1.5 rounded-lg border border-slate-300 text-sm bg-white"
-          >
-            <option value="">{t("cal.allBuildings")}</option>
-            {buildings.map((b) => (
-              <option key={b.id} value={b.id}>{pickName(b)}</option>
-            ))}
-          </select>
-        </div>
-      </div>
-
-      {loading || !report ? (
-        <div className="h-48 bg-white rounded-xl border animate-pulse" />
-      ) : (
-        <>
-          <div className="p-4 rounded-xl bg-blue-50 border border-blue-200 text-xs text-blue-950 flex items-start gap-2">
-            <Info className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
-            <div>
-              <div className="font-bold">{t("rep.formulaTitle")}</div>
-              <div className="mt-0.5">{report.formulaNote[locale]}</div>
-            </div>
+        {!rectorateAnalytics && (
+          <div>
+            <label className="block text-[11px] font-semibold text-[#4B5563] mb-1">
+              {t("common.building")}
+            </label>
+            <select
+              value={buildingId}
+              onChange={(e) => setBuildingId(e.target.value)}
+              className={compactInputCls}
+            >
+              <option value="">{t("cal.allBuildings")}</option>
+              {buildings.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {pickName(b)}
+                </option>
+              ))}
+            </select>
           </div>
+        )}
+      </SurfaceCard>
 
-          {/* Peak Hours Chart */}
-          <div className="bg-white rounded-xl border border-slate-200 p-5">
-            <h2 className="font-semibold text-slate-900 mb-4">{t("rep.peakHours")}</h2>
+      {loading ? (
+        <LoadingSkeleton rows={3} />
+      ) : rectorateAnalytics ? (
+        <div className="space-y-6">
+          <SurfaceCard className="overflow-x-auto">
+            <div className="px-5 py-3.5 border-b border-[#E2E5EA] font-bold text-sm text-[#111827]">
+              {t("dash.byFaculty")}
+            </div>
+            <table className="w-full text-sm">
+              <thead className="bg-[#F9FAFB] border-b border-[#E2E5EA] text-xs text-[#4B5563]">
+                <tr>
+                  <th className="px-4 py-3 text-start">{t("rooms.code")}</th>
+                  <th className="px-4 py-3 text-start">{t("rooms.name")}</th>
+                  <th className="px-4 py-3 text-end">{t("rep.totalRooms")}</th>
+                  <th className="px-4 py-3 text-end">{t("alloc.allocated")}</th>
+                  <th className="px-4 py-3 text-end">{t("rep.bookedHours")}</th>
+                  <th className="px-4 py-3 text-end">{t("rep.rate")}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E2E5EA] text-xs">
+                {rectorateAnalytics.byFaculty.map((f) => (
+                  <tr key={f.facultyId} className="hover:bg-[#F9FAFB]">
+                    <td className="px-4 py-2.5 font-bold ltr-code text-[#B91C1C]">{f.code}</td>
+                    <td className="px-4 py-2.5 font-medium text-[#111827]">{pickName(f)}</td>
+                    <td className="px-4 py-2.5 text-end ltr-code">{f.totalRooms}</td>
+                    <td className="px-4 py-2.5 text-end ltr-code">{f.allocatedRooms}</td>
+                    <td className="px-4 py-2.5 text-end ltr-code">{f.bookedHours}h</td>
+                    <td className="px-4 py-2.5 text-end font-bold ltr-code text-[#111827]">
+                      {f.occupancyRate}%
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </SurfaceCard>
+
+          <SurfaceCard className="overflow-x-auto">
+            <div className="px-5 py-3.5 border-b border-[#E2E5EA] font-bold text-sm text-[#111827]">
+              {t("dash.byBuilding")}
+            </div>
+            <table className="w-full text-sm">
+              <thead className="bg-[#F9FAFB] border-b border-[#E2E5EA] text-xs text-[#4B5563]">
+                <tr>
+                  <th className="px-4 py-3 text-start">{t("rooms.code")}</th>
+                  <th className="px-4 py-3 text-start">{t("common.building")}</th>
+                  <th className="px-4 py-3 text-end">{t("rep.totalRooms")}</th>
+                  <th className="px-4 py-3 text-end">{t("rep.bookedHours")}</th>
+                  <th className="px-4 py-3 text-end">{t("rep.rate")}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E2E5EA] text-xs">
+                {rectorateAnalytics.byBuilding.map((b) => (
+                  <tr key={b.buildingId} className="hover:bg-[#F9FAFB]">
+                    <td className="px-4 py-2.5 font-bold ltr-code text-[#047857]">{b.code}</td>
+                    <td className="px-4 py-2.5 font-medium text-[#111827]">{pickName(b)}</td>
+                    <td className="px-4 py-2.5 text-end ltr-code">{b.totalRooms}</td>
+                    <td className="px-4 py-2.5 text-end ltr-code">{b.bookedHours}h</td>
+                    <td className="px-4 py-2.5 text-end font-bold ltr-code text-[#111827]">
+                      {b.occupancyRate}%
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </SurfaceCard>
+        </div>
+      ) : report ? (
+        <>
+          <AlertBanner tone="info" title={t("rep.formulaTitle")}>
+            {report.formulaNote[locale]}
+          </AlertBanner>
+
+          <SurfaceCard className="p-5">
+            <h2 className="font-bold text-[#111827] mb-4">{t("rep.peakHours")}</h2>
             <div className="grid grid-cols-7 sm:grid-cols-14 gap-2 items-end h-36">
               {report.peakHours.map((p) => (
                 <div key={p.hour} className="flex flex-col items-center gap-1 h-full justify-end">
-                  <span className="text-[10px] text-slate-500">{p.bookedRoomHours}</span>
+                  <span className="text-[10px] font-semibold text-[#4B5563] ltr-code">
+                    {p.bookedRoomHours}
+                  </span>
                   <div
-                    className="w-full bg-blue-600 rounded-t"
-                    style={{ height: `${Math.max(4, Math.round((p.bookedRoomHours / maxPeak) * 90))}%` }}
+                    className="w-full bg-[#B91C1C] rounded-t ui-transition"
+                    style={{
+                      height: `${Math.max(4, Math.round((p.bookedRoomHours / maxPeak) * 90))}%`,
+                    }}
                   />
-                  <span className="text-[10px] text-slate-600 ltr-code">{p.hour.slice(0, 2)}h</span>
+                  <span className="text-[10px] text-[#4B5563] ltr-code">{p.hour.slice(0, 2)}h</span>
                 </div>
               ))}
             </div>
-          </div>
+          </SurfaceCard>
 
-          {/* Underused rooms */}
-          <div className="bg-white rounded-xl border border-slate-200 p-5">
-            <h2 className="font-semibold text-slate-900 mb-3">
+          <SurfaceCard className="p-5">
+            <h2 className="font-bold text-[#111827] mb-3">
               {t("rep.underusedRooms")} ({report.underusedRooms.length})
             </h2>
             <div className="flex flex-wrap gap-2">
               {report.underusedRooms.slice(0, 20).map((u) => (
-                <span key={u.roomId} className="px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                <span
+                  key={u.roomId}
+                  className="px-2.5 py-1 rounded-md bg-[#FFFBEB] border border-[#FDE68A] text-xs text-[#78350F] font-medium"
+                >
                   <span className="ltr-code font-bold">{u.code}</span> ({u.occupancyRate}%)
                 </span>
               ))}
             </div>
-          </div>
+          </SurfaceCard>
 
-          {/* Room Table */}
-          <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
+          <SurfaceCard className="overflow-x-auto">
             <table className="w-full text-sm">
-              <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
+              <thead className="bg-[#F9FAFB] border-b border-[#E2E5EA] text-xs text-[#4B5563]">
                 <tr>
                   <th className="px-4 py-3 text-start">{t("rooms.code")}</th>
                   <th className="px-4 py-3 text-start">{t("rooms.name")}</th>
@@ -167,22 +310,24 @@ export function ReportsClient() {
                   <th className="px-4 py-3 text-end">{t("rep.rate")}</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 text-xs">
+              <tbody className="divide-y divide-[#E2E5EA] text-xs">
                 {report.rooms.map((r) => (
-                  <tr key={r.roomId}>
-                    <td className="px-4 py-2.5 font-bold ltr-code text-blue-700">{r.code}</td>
-                    <td className="px-4 py-2.5">{pickName(r)}</td>
-                    <td className="px-4 py-2.5 text-slate-600">{r.buildingName}</td>
+                  <tr key={r.roomId} className="hover:bg-[#F9FAFB]">
+                    <td className="px-4 py-2.5 font-bold ltr-code text-[#B91C1C]">{r.code}</td>
+                    <td className="px-4 py-2.5 font-medium text-[#111827]">{pickName(r)}</td>
+                    <td className="px-4 py-2.5 text-[#4B5563]">{r.buildingName}</td>
                     <td className="px-4 py-2.5 text-end ltr-code">{r.bookedHours}h</td>
                     <td className="px-4 py-2.5 text-end ltr-code">{r.availableHours}h</td>
-                    <td className="px-4 py-2.5 text-end font-bold ltr-code">{r.occupancyRate}%</td>
+                    <td className="px-4 py-2.5 text-end font-bold ltr-code text-[#111827]">
+                      {r.occupancyRate}%
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
-          </div>
+          </SurfaceCard>
         </>
-      )}
+      ) : null}
     </div>
   );
 }

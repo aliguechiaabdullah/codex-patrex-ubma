@@ -5,9 +5,14 @@ import { isRtlLocale, normalizeLocale } from "@/lib/i18n/types";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Patrex — Gestion universitaire des salles & maintenance",
+  title: "Patrex — Université Badji Mokhtar – Annaba",
   description:
-    "Patrex (R13) — Plateforme universitaire de disponibilité des salles, réservations, maintenance et patrimoine.",
+    "Patrex (Module R13) — Portail universitaire UBMA de gestion des affectations, disponibilités, réservations, maintenance et patrimoine.",
+  icons: {
+    icon: "/brand/ubma-logo.png",
+    shortcut: "/brand/ubma-logo.png",
+    apple: "/brand/ubma-logo.png",
+  },
 };
 
 export default async function RootLayout({

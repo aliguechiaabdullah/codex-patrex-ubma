@@ -72,7 +72,7 @@ export async function getSessionUser(): Promise<SessionUser | null> {
 
   const user = await prisma.user.findUnique({
     where: { id: payload.uid },
-    include: { unit: true },
+    include: { unit: { include: { faculty: true } } },
   });
   if (!user || !user.isActive) return null;
 
@@ -85,6 +85,8 @@ export async function getSessionUser(): Promise<SessionUser | null> {
     unitId: user.unitId,
     unitCode: user.unit?.code ?? null,
     unitType: user.unit?.type ?? null,
+    facultyId: user.unit?.facultyId ?? null,
+    facultyCode: user.unit?.faculty.code ?? null,
     locale: user.locale,
   };
 }

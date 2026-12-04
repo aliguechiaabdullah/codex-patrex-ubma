@@ -23,7 +23,7 @@ export async function authenticateApiRequest(
   const client = await prisma.apiClient.findUnique({
     where: { keyHash },
     include: {
-      defaultUser: { include: { unit: true } },
+      defaultUser: { include: { unit: { include: { faculty: true } } } },
     },
   });
 
@@ -50,6 +50,8 @@ export async function authenticateApiRequest(
       unitId: u.unitId,
       unitCode: u.unit?.code ?? null,
       unitType: u.unit?.type ?? null,
+      facultyId: u.unit?.facultyId ?? null,
+      facultyCode: u.unit?.faculty.code ?? null,
       locale: u.locale,
     },
   };

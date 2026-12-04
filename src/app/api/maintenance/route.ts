@@ -1,8 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
-import { UrgencyLevel } from "@prisma/client";
+import { Prisma, UrgencyLevel } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
-import { canManageMaintenance, canViewMaintenanceCosts } from "@/lib/permissions";
+import {
+  canManageMaintenance,
+  canReadMaintenanceTicket,
+  canReportFault,
+  canViewMaintenanceCosts,
+} from "@/lib/permissions";
 import { saveUploadedFile } from "@/lib/storage";
 import { createMaintenanceTicket } from "@/lib/services/maintenance";
 
@@ -10,12 +15,31 @@ export async function GET(req: NextRequest) {
   const user = await getSessionUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
+  if (user.role === "RECTORATE") {
+    return NextResponse.json(
+      { error: "Forbidden: Rectorate sees aggregate maintenance counts only" },
+      { status: 403 }
+    );
+  }
+
   const scope = req.nextUrl.searchParams.get("scope") || "all";
+
+  let where: Prisma.MaintenanceTicketWhereInput = {};
+  if (scope === "mine" || user.role === "STUDENT" || user.role === "TEACHER") {
+    where = { reporterId: user.id };
+  } else if (user.role === "ATS_STAFF" || user.role === "FACULTY") {
+    where = { room: { facultyId: user.facultyId || "__none__" } };
+  } else if (user.role === "DEPT_HEAD" || user.role === "LAB_DIRECTOR") {
+    where = {
+      OR: [
+        { reporterId: user.id },
+        { room: { responsibleUnitId: user.unitId || "__none__" } },
+      ],
+    };
+  }
+
   const tickets = await prisma.maintenanceTicket.findMany({
-    where:
-      user.role === "STUDENT" || user.role === "TEACHER" || scope === "mine"
-        ? { reporterId: user.id }
-        : {},
+    where,
     include: {
       room: {
         select: {
@@ -24,6 +48,7 @@ export async function GET(req: NextRequest) {
           name: true,
           nameEn: true,
           nameAr: true,
+          facultyId: true,
           responsibleUnitId: true,
           responsibleStaffId: true,
           building: { select: { name: true } },
@@ -36,14 +61,7 @@ export async function GET(req: NextRequest) {
     take: 100,
   });
 
-  const filtered =
-    user.role === "LAB_DIRECTOR"
-      ? tickets.filter(
-          (t) =>
-            t.reporterId === user.id ||
-            (user.unitId !== null && t.room.responsibleUnitId === user.unitId)
-        )
-      : tickets;
+  const filtered = tickets.filter((t) => canReadMaintenanceTicket(user, t));
 
   const sanitized = filtered.map((t) => {
     const showCost = canViewMaintenanceCosts(user, t.room);
@@ -63,6 +81,10 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const user = await getSessionUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
+  if (!canReportFault(user)) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
 
   const contentType = req.headers.get("content-type") || "";
   let roomId = "";

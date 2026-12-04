@@ -10,7 +10,10 @@ export async function POST() {
   if (!canManageContracts(user)) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
   const contracts = await prisma.maintenanceContract.findMany({
-    where: { isActive: true },
+    where: {
+      isActive: true,
+      rooms: { some: { room: { facultyId: user.facultyId || "__none__" } } },
+    },
   });
 
   const now = Date.now();
@@ -19,7 +22,11 @@ export async function POST() {
   );
 
   const recipients = await prisma.user.findMany({
-    where: { role: { in: ["ATS_STAFF", "RECTORATE"] }, isActive: true },
+    where: {
+      role: "ATS_STAFF",
+      unit: { facultyId: user.facultyId || "__none__" },
+      isActive: true,
+    },
     select: { id: true },
   });
 

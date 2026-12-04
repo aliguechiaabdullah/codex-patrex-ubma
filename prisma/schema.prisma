@@ -137,6 +137,7 @@ model Faculty {
   nameAr           String               @map("name_ar")
   units            OrganizationalUnit[]
   buildings        Building[]
+  rooms            Room[]
   conditionReports ConditionReport[]
   createdAt        DateTime             @default(now()) @map("created_at")
 
@@ -151,10 +152,12 @@ model OrganizationalUnit {
   name      String
   nameEn    String   @map("name_en")
   nameAr    String   @map("name_ar")
-  type      UnitType
-  users     User[]
-  rooms     Room[]
-  createdAt DateTime @default(now()) @map("created_at")
+  type            UnitType
+  users           User[]
+  rooms           Room[]
+  allocationsFrom RoomAllocationHistory[] @relation("AllocFrom")
+  allocationsTo   RoomAllocationHistory[] @relation("AllocTo")
+  createdAt       DateTime                @default(now()) @map("created_at")
 
   @@map("organizational_units")
 }
@@ -232,6 +235,7 @@ model User {
   conditionReports      ConditionReport[]
   notifications         Notification[]
   auditLogs             AuditLog[]
+  allocationHistories   RoomAllocationHistory[] @relation("AllocActor")
   apiClients            ApiClient[]
   settingsUpdated       SystemSettings[]
   createdAt             DateTime             @default(now()) @map("created_at")
@@ -262,6 +266,8 @@ model Room {
   nameEn             String             @map("name_en")
   nameAr             String             @map("name_ar")
   type               RoomType
+  facultyId          String             @map("faculty_id")
+  faculty            Faculty            @relation(fields: [facultyId], references: [id])
   buildingId         String             @map("building_id")
   building           Building           @relation(fields: [buildingId], references: [id])
   blockId            String             @map("block_id")
@@ -273,8 +279,8 @@ model Room {
   facilities         String[]
   wheelchairAccess   Boolean            @default(false) @map("wheelchair_access")
   freeUseEligible    Boolean            @default(false) @map("free_use_eligible")
-  responsibleUnitId  String             @map("responsible_unit_id")
-  responsibleUnit    OrganizationalUnit @relation(fields: [responsibleUnitId], references: [id])
+  responsibleUnitId  String?             @map("responsible_unit_id")
+  responsibleUnit    OrganizationalUnit? @relation(fields: [responsibleUnitId], references: [id])
   responsibleStaffId String?            @map("responsible_staff_id")
   responsibleStaff   User?              @relation("RoomResponsibleStaff", fields: [responsibleStaffId], references: [id])
   status             RoomStatus         @default(AVAILABLE)
@@ -290,9 +296,11 @@ model Room {
   inspections        ContractInspection[]
   plans              PropertyPlan[]
   findings           ConditionFinding[]
+  allocationHistories RoomAllocationHistory[]
   createdAt          DateTime           @default(now()) @map("created_at")
   updatedAt          DateTime           @updatedAt @map("updated_at")
 
+  @@index([facultyId])
   @@index([buildingId, type, status])
   @@index([responsibleUnitId])
   @@map("rooms")
@@ -584,4 +592,21 @@ model AuditLog {
 
   @@index([entityType, entityId, createdAt])
   @@map("audit_logs")
+}
+
+model RoomAllocationHistory {
+  id         String              @id @default(cuid())
+  roomId     String              @map("room_id")
+  room       Room                @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  fromUnitId String?             @map("from_unit_id")
+  fromUnit   OrganizationalUnit? @relation("AllocFrom", fields: [fromUnitId], references: [id])
+  toUnitId   String?             @map("to_unit_id")
+  toUnit     OrganizationalUnit? @relation("AllocTo", fields: [toUnitId], references: [id])
+  actorId    String              @map("actor_id")
+  actor      User                @relation("AllocActor", fields: [actorId], references: [id])
+  reason     String?
+  createdAt  DateTime            @default(now()) @map("created_at")
+
+  @@index([roomId, createdAt])
+  @@map("room_allocation_histories")
 }

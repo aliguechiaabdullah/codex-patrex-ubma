@@ -9,10 +9,23 @@ import {
   Plus,
   Search,
   Users,
-  X,
 } from "lucide-react";
 import { useI18n } from "./I18nProvider";
 import { StatusBadge } from "./StatusBadge";
+import {
+  AlertBanner,
+  Button,
+  ButtonLink,
+  compactInputCls,
+  EmptyState,
+  GlassModal,
+  inputCls,
+  labelCls,
+  LoadingSkeleton,
+  PageHeader,
+  selectCls,
+  SurfaceCard,
+} from "./ui/Primitives";
 import type { SessionUser } from "@/lib/permissions";
 
 const ROOM_TYPES = [
@@ -48,21 +61,27 @@ interface RoomItem {
   wheelchairAccess: boolean;
   freeUseEligible: boolean;
   status: string;
+  isAllocated?: boolean;
+  requestable?: boolean;
+  canAllocate?: boolean;
   slotAvailable: boolean;
   slotStatus: string;
   building: { id: string; code: string; name: string; nameEn: string; nameAr: string };
   floor: { label: string };
-  responsibleUnit: { id: string; code: string; name: string; nameEn: string; nameAr: string };
+  responsibleUnit: { id: string; code: string; name: string; nameEn: string; nameAr: string } | null;
 }
 
 export function RoomsDirectoryClient({ user }: { user: SessionUser }) {
   const { t, pickName } = useI18n();
   const [rooms, setRooms] = useState<RoomItem[]>([]);
-  const [buildings, setBuildings] = useState<Array<{ id: string; code: string; name: string; nameEn: string; nameAr: string }>>([]);
-  const [units, setUnits] = useState<Array<{ id: string; code: string; name: string; nameEn: string; nameAr: string }>>([]);
+  const [buildings, setBuildings] = useState<
+    Array<{ id: string; code: string; name: string; nameEn: string; nameAr: string }>
+  >([]);
+  const [units, setUnits] = useState<
+    Array<{ id: string; code: string; name: string; nameEn: string; nameAr: string }>
+  >([]);
   const [loading, setLoading] = useState(true);
 
-  // Filters
   const [q, setQ] = useState("");
   const [type, setType] = useState("");
   const [buildingId, setBuildingId] = useState("");
@@ -75,11 +94,15 @@ export function RoomsDirectoryClient({ user }: { user: SessionUser }) {
   const [endHHMM, setEndHHMM] = useState("11:00");
   const [availableOnly, setAvailableOnly] = useState(false);
 
-  // Create modal
   const [showCreate, setShowCreate] = useState(false);
   const [createError, setCreateError] = useState("");
   const [hierarchyBuildings, setHierarchyBuildings] = useState<
-    Array<{ id: string; code: string; name: string; blocks: Array<{ id: string; name: string; floors: Array<{ id: string; label: string }> }> }>
+    Array<{
+      id: string;
+      code: string;
+      name: string;
+      blocks: Array<{ id: string; name: string; floors: Array<{ id: string; label: string }> }>;
+    }>
   >([]);
   const [form, setForm] = useState({
     code: "",
@@ -96,7 +119,7 @@ export function RoomsDirectoryClient({ user }: { user: SessionUser }) {
     freeUseEligible: false,
   });
 
-  const canCreate = ["ATS_STAFF", "FACULTY", "RECTORATE"].includes(user.role);
+  const canCreate = user.role === "FACULTY";
 
   const loadRooms = useCallback(async () => {
     setLoading(true);
@@ -123,7 +146,19 @@ export function RoomsDirectoryClient({ user }: { user: SessionUser }) {
     } finally {
       setLoading(false);
     }
-  }, [q, type, buildingId, minCapacity, selectedEquipment, wheelchairAccess, freeUseOnly, date, startHHMM, endHHMM, availableOnly]);
+  }, [
+    q,
+    type,
+    buildingId,
+    minCapacity,
+    selectedEquipment,
+    wheelchairAccess,
+    freeUseOnly,
+    date,
+    startHHMM,
+    endHHMM,
+    availableOnly,
+  ]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -183,25 +218,21 @@ export function RoomsDirectoryClient({ user }: { user: SessionUser }) {
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-slate-900">{t("rooms.title")}</h1>
-          <p className="text-sm text-slate-600 mt-0.5">{t("rooms.subtitle")}</p>
-        </div>
-        {canCreate && (
-          <button
-            type="button"
-            onClick={openCreateModal}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold cursor-pointer self-start"
-          >
-            <Plus className="w-4 h-4" />
-            <span>{t("rooms.newRoom")}</span>
-          </button>
-        )}
-      </div>
+      <PageHeader
+        title={t("rooms.title")}
+        subtitle={t("rooms.subtitle")}
+        actions={
+          canCreate ? (
+            <Button variant="primary" onClick={openCreateModal}>
+              <Plus className="w-4 h-4" />
+              <span>{t("rooms.newRoom")}</span>
+            </Button>
+          ) : undefined
+        }
+      />
 
-      {/* Combined Filters */}
-      <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-4">
+      {/* Filter Surface (Solid readable controls) */}
+      <SurfaceCard className="p-4 sm:p-5 space-y-4">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <div className="relative">
             <Search className="w-4 h-4 text-slate-400 absolute start-3 top-2.5" aria-hidden="true" />
@@ -210,7 +241,7 @@ export function RoomsDirectoryClient({ user }: { user: SessionUser }) {
               value={q}
               onChange={(e) => setQ(e.target.value)}
               placeholder={t("rooms.searchPlaceholder")}
-              className="w-full ps-9 pe-3 py-2 rounded-lg border border-slate-300 text-sm"
+              className={`${compactInputCls} ps-9`}
             />
           </div>
 
@@ -218,9 +249,11 @@ export function RoomsDirectoryClient({ user }: { user: SessionUser }) {
             value={type}
             onChange={(e) => setType(e.target.value)}
             aria-label={t("rooms.type")}
-            className="px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
+            className={compactInputCls}
           >
-            <option value="">{t("rooms.type")}: {t("common.all")}</option>
+            <option value="">
+              {t("rooms.type")}: {t("common.all")}
+            </option>
             {ROOM_TYPES.map((rt) => (
               <option key={rt} value={rt}>
                 {t(`roomType.${rt}`)}
@@ -232,9 +265,11 @@ export function RoomsDirectoryClient({ user }: { user: SessionUser }) {
             value={buildingId}
             onChange={(e) => setBuildingId(e.target.value)}
             aria-label={t("common.building")}
-            className="px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
+            className={compactInputCls}
           >
-            <option value="">{t("common.building")}: {t("common.all")}</option>
+            <option value="">
+              {t("common.building")}: {t("common.all")}
+            </option>
             {buildings.map((b) => (
               <option key={b.id} value={b.id}>
                 {pickName(b)}
@@ -248,87 +283,94 @@ export function RoomsDirectoryClient({ user }: { user: SessionUser }) {
             value={minCapacity}
             onChange={(e) => setMinCapacity(e.target.value)}
             placeholder={t("rooms.minCapacity")}
-            className="px-3 py-2 rounded-lg border border-slate-300 text-sm"
+            className={compactInputCls}
           />
         </div>
 
         {/* Availability time range */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2 border-t border-slate-100 items-center">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-3 border-t border-slate-100 items-end">
           <div>
-            <label className="block text-xs text-slate-500 mb-1">{t("common.date")}</label>
+            <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+              {t("common.date")}
+            </label>
             <input
               type="date"
               value={date}
               onChange={(e) => setDate(e.target.value)}
-              className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-sm"
+              className={compactInputCls}
             />
           </div>
           <div>
-            <label className="block text-xs text-slate-500 mb-1">{t("common.startTime")}</label>
+            <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+              {t("common.startTime")}
+            </label>
             <input
               type="time"
               value={startHHMM}
               onChange={(e) => setStartHHMM(e.target.value)}
-              className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-sm"
+              className={compactInputCls}
             />
           </div>
           <div>
-            <label className="block text-xs text-slate-500 mb-1">{t("common.endTime")}</label>
+            <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+              {t("common.endTime")}
+            </label>
             <input
               type="time"
               value={endHHMM}
               onChange={(e) => setEndHHMM(e.target.value)}
-              className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-sm"
+              className={compactInputCls}
             />
           </div>
-          <div className="flex flex-col gap-1.5 pt-3 sm:pt-4">
+          <div className="flex flex-col gap-2 py-1">
             <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
               <input
                 type="checkbox"
                 checked={availableOnly}
                 onChange={(e) => setAvailableOnly(e.target.checked)}
-                className="rounded border-slate-300 text-blue-600"
+                className="rounded border-[#CBD2DC] accent-[#B91C1C]"
               />
               <span>{t("rooms.availableOnly")}</span>
             </label>
-            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-[#374151] cursor-pointer">
               <input
                 type="checkbox"
                 checked={wheelchairAccess}
                 onChange={(e) => setWheelchairAccess(e.target.checked)}
-                className="rounded border-slate-300 text-blue-600"
+                className="rounded border-[#CBD2DC] accent-[#B91C1C]"
               />
               <span>{t("common.wheelchairAccess")}</span>
             </label>
           </div>
         </div>
 
-        {/* Equipment pills */}
-        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
-          <span className="text-xs font-medium text-slate-500">{t("common.equipment")}:</span>
+        {/* Equipment selector */}
+        <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-[#E2E5EA]">
+          <span className="text-xs font-semibold text-[#4B5563]">{t("common.equipment")}:</span>
           {FACILITIES_LIST.map((eq) => {
             const active = selectedEquipment.includes(eq);
             return (
               <button
                 key={eq}
                 type="button"
+                aria-pressed={active}
                 onClick={() => toggleEquipment(eq)}
-                className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
+                className={`px-2.5 py-1 rounded-md text-xs font-medium border ui-transition cursor-pointer ${
                   active
-                    ? "bg-blue-600 text-white border-blue-600"
-                    : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                    ? "bg-[#B91C1C] text-white border-[#991B1B]"
+                    : "bg-[#F9FAFB] text-[#374151] border-[#E2E5EA] hover:bg-[#F1F3F5]"
                 }`}
               >
                 {t(`facility.${eq}`)}
               </button>
             );
           })}
-          <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 ms-2 cursor-pointer">
+          <label className="inline-flex items-center gap-1.5 text-xs font-medium text-[#374151] ms-2 cursor-pointer">
             <input
               type="checkbox"
               checked={freeUseOnly}
               onChange={(e) => setFreeUseOnly(e.target.checked)}
-              className="rounded border-slate-300"
+              className="rounded border-[#CBD2DC] accent-[#B91C1C]"
             />
             <span>{t("common.freeUseEligible")}</span>
           </label>
@@ -345,74 +387,93 @@ export function RoomsDirectoryClient({ user }: { user: SessionUser }) {
               setDate("");
               setAvailableOnly(false);
             }}
-            className="ms-auto text-xs font-medium text-blue-600 hover:underline cursor-pointer"
+            className="ms-auto text-xs font-semibold text-[#B91C1C] hover:underline cursor-pointer"
           >
             {t("common.resetFilters")}
           </button>
         </div>
-      </div>
+      </SurfaceCard>
 
       {/* Results */}
       {loading ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {[1, 2, 3, 4, 5, 6].map((i) => (
-            <div key={i} className="h-44 bg-white rounded-xl border border-slate-200 animate-pulse" />
-          ))}
-        </div>
+        <LoadingSkeleton rows={4} />
       ) : rooms.length === 0 ? (
-        <div className="bg-white rounded-xl border border-slate-200 p-10 text-center text-sm text-slate-500">
-          {t("common.noResults")}
-        </div>
+        <EmptyState message={t("common.noResults")} />
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {rooms.map((room) => (
-            <div
+            <SurfaceCard
               key={room.id}
-              className="bg-white rounded-xl border border-slate-200 p-4 flex flex-col justify-between hover:border-blue-300 transition-colors"
+              className="p-4 sm:p-5 flex flex-col justify-between hover:border-[#B91C1C]/50 ui-transition"
             >
               <div>
                 <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <span className="text-xs font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded ltr-code">
-                      {room.code}
-                    </span>
-                    <h2 className="text-base font-bold text-slate-900 mt-1.5">
-                      <Link href={`/rooms/${room.id}`} className="hover:text-blue-600">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="inline-block text-xs font-bold text-[#991B1B] bg-[#FEF2F2] border border-[#FECACA] px-2 py-0.5 rounded ltr-code">
+                        {room.code}
+                      </span>
+                      <StatusBadge
+                        kind="allocation"
+                        value={room.responsibleUnit ? "ALLOCATED" : "UNALLOCATED"}
+                      />
+                    </div>
+                    <h2 className="text-base font-bold text-[#111827] mt-1.5 truncate">
+                      <Link href={`/rooms/${room.id}`} className="hover:text-[#B91C1C] ui-transition">
                         {pickName(room)}
                       </Link>
                     </h2>
                   </div>
-                  <StatusBadge kind="room" value={date ? (room.slotAvailable ? "AVAILABLE" : room.slotStatus === "MAINTENANCE" ? "MAINTENANCE" : "INACTIVE") : room.status} />
+                  <StatusBadge
+                    kind="room"
+                    value={
+                      date
+                        ? room.slotAvailable
+                          ? "AVAILABLE"
+                          : room.slotStatus === "MAINTENANCE"
+                            ? "MAINTENANCE"
+                            : "INACTIVE"
+                        : room.status
+                    }
+                  />
                 </div>
 
-                <div className="text-xs text-slate-600 mt-2 space-y-1">
+                <div className="text-xs text-[#4B5563] mt-2 space-y-1.5">
                   <div>
                     {t(`roomType.${room.type}`)} · {pickName(room.building)} · {room.floor.label}
                   </div>
-                  <div className="flex items-center gap-3">
-                    <span className="inline-flex items-center gap-1 font-medium text-slate-700">
-                      <Users className="w-3.5 h-3.5 text-slate-400" />
-                      {room.normalCapacity} / {room.maxCapacity}
+                  <div>
+                    {t("common.unit")}:{" "}
+                    <span className="font-semibold text-[#111827]">
+                      {room.responsibleUnit ? pickName(room.responsibleUnit) : t("alloc.unallocated")}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <span className="inline-flex items-center gap-1 font-semibold text-[#111827]">
+                      <Users className="w-3.5 h-3.5 text-[#6B7280]" />
+                      <span className="ltr-code">
+                        {room.normalCapacity} / {room.maxCapacity}
+                      </span>
                     </span>
                     {room.wheelchairAccess && (
-                      <span className="inline-flex items-center gap-1 text-emerald-700">
+                      <span className="inline-flex items-center gap-1 text-[#047857] font-medium">
                         <Accessibility className="w-3.5 h-3.5" />
                         PMR
                       </span>
                     )}
                     {room.freeUseEligible && (
-                      <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[11px] font-medium">
+                      <span className="px-2 py-0.5 rounded bg-[#ECFDF5] text-[#065F46] border border-[#A7F3D0] text-[11px] font-semibold">
                         {t("usage.FREE_USE")}
                       </span>
                     )}
                   </div>
                 </div>
 
-                <div className="flex flex-wrap gap-1 mt-3">
+                <div className="flex flex-wrap gap-1.5 mt-3">
                   {room.facilities.slice(0, 5).map((f) => (
                     <span
                       key={f}
-                      className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[11px]"
+                      className="px-2 py-0.5 rounded bg-[#F1F3F5] text-[#374151] text-[11px] font-medium"
                     >
                       {t(`facility.${f}`)}
                     </span>
@@ -420,199 +481,214 @@ export function RoomsDirectoryClient({ user }: { user: SessionUser }) {
                 </div>
               </div>
 
-              <div className="flex items-center justify-between gap-2 mt-4 pt-3 border-t border-slate-100">
+              <div className="flex items-center justify-between gap-2 mt-4 pt-3 border-t border-[#E2E5EA]">
                 <Link
                   href={`/rooms/${room.id}`}
-                  className="text-xs font-semibold text-slate-700 hover:text-blue-600 inline-flex items-center gap-1"
+                  className="text-xs font-semibold text-[#374151] hover:text-[#B91C1C] inline-flex items-center gap-1.5 ui-transition"
                 >
                   <DoorOpen className="w-3.5 h-3.5" />
                   <span>{t("common.details")}</span>
                 </Link>
-                <Link
-                  href={`/reservations/new?roomId=${room.id}${date ? `&date=${date}&start=${startHHMM}&end=${endHHMM}` : ""}`}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold"
-                >
-                  <CalendarCheck className="w-3.5 h-3.5" />
-                  <span>{t("rooms.bookThisRoom")}</span>
-                </Link>
+                {room.requestable !== false && (
+                  <ButtonLink
+                    href={`/reservations/new?roomId=${room.id}${date ? `&date=${date}&start=${startHHMM}&end=${endHHMM}` : ""}`}
+                    variant="primary"
+                    size="sm"
+                  >
+                    <CalendarCheck className="w-3.5 h-3.5" />
+                    <span>{t("rooms.bookThisRoom")}</span>
+                  </ButtonLink>
+                )}
               </div>
-            </div>
+            </SurfaceCard>
           ))}
         </div>
       )}
 
-      {/* Create Room Modal */}
-      {showCreate && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl max-w-lg w-full p-6 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="text-lg font-bold text-slate-900">{t("rooms.newRoom")}</h2>
-              <button type="button" onClick={() => setShowCreate(false)} className="p-1 text-slate-500">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {createError && (
-              <div className="mb-3 p-2.5 rounded-lg bg-rose-50 text-rose-800 text-xs">{createError}</div>
-            )}
-
-            <form onSubmit={handleCreateRoom} className="space-y-3 text-sm">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">{t("rooms.code")}</label>
-                  <input
-                    required
-                    dir="ltr"
-                    value={form.code}
-                    onChange={(e) => setForm({ ...form, code: e.target.value })}
-                    placeholder="B1-205"
-                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">{t("rooms.type")}</label>
-                  <select
-                    value={form.type}
-                    onChange={(e) => setForm({ ...form, type: e.target.value })}
-                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white"
-                  >
-                    {ROOM_TYPES.map((rt) => (
-                      <option key={rt} value={rt}>{t(`roomType.${rt}`)}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">{t("rooms.name")}</label>
-                <input
-                  required
-                  value={form.name}
-                  onChange={(e) => setForm({ ...form, name: e.target.value })}
-                  className="w-full px-3 py-1.5 rounded-lg border border-slate-300"
-                />
-              </div>
-
-              <div className="grid grid-cols-3 gap-2">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">{t("common.building")}</label>
-                  <select
-                    value={form.buildingId}
-                    onChange={(e) => {
-                      const b = hierarchyBuildings.find((x) => x.id === e.target.value);
-                      const bl = b?.blocks[0];
-                      const fl = bl?.floors[0];
-                      setForm({ ...form, buildingId: e.target.value, blockId: bl?.id || "", floorId: fl?.id || "" });
-                    }}
-                    className="w-full px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
-                  >
-                    {hierarchyBuildings.map((b) => (
-                      <option key={b.id} value={b.id}>{b.name}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">{t("common.block")}</label>
-                  <select
-                    value={form.blockId}
-                    onChange={(e) => {
-                      const bl = selectedBuildingObj?.blocks.find((x) => x.id === e.target.value);
-                      setForm({ ...form, blockId: e.target.value, floorId: bl?.floors[0]?.id || "" });
-                    }}
-                    className="w-full px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
-                  >
-                    {(selectedBuildingObj?.blocks || []).map((bl) => (
-                      <option key={bl.id} value={bl.id}>{bl.name}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">{t("common.floor")}</label>
-                  <select
-                    value={form.floorId}
-                    onChange={(e) => setForm({ ...form, floorId: e.target.value })}
-                    className="w-full px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
-                  >
-                    {(selectedBlockObj?.floors || []).map((fl) => (
-                      <option key={fl.id} value={fl.id}>{fl.label}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-3 gap-2">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">{t("common.normalCapacity")}</label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={form.normalCapacity}
-                    onChange={(e) => setForm({ ...form, normalCapacity: Number(e.target.value) })}
-                    className="w-full px-2 py-1.5 rounded-lg border border-slate-300"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">{t("common.maxCapacity")}</label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={form.maxCapacity}
-                    onChange={(e) => setForm({ ...form, maxCapacity: Number(e.target.value) })}
-                    className="w-full px-2 py-1.5 rounded-lg border border-slate-300"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">{t("common.unit")}</label>
-                  <select
-                    value={form.responsibleUnitId}
-                    onChange={(e) => setForm({ ...form, responsibleUnitId: e.target.value })}
-                    className="w-full px-2 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
-                  >
-                    {units.map((u) => (
-                      <option key={u.id} value={u.id}>{u.code}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap gap-3 pt-1">
-                <label className="inline-flex items-center gap-1.5 text-xs">
-                  <input
-                    type="checkbox"
-                    checked={form.wheelchairAccess}
-                    onChange={(e) => setForm({ ...form, wheelchairAccess: e.target.checked })}
-                  />
-                  <span>{t("common.wheelchairAccess")}</span>
-                </label>
-                <label className="inline-flex items-center gap-1.5 text-xs">
-                  <input
-                    type="checkbox"
-                    checked={form.freeUseEligible}
-                    onChange={(e) => setForm({ ...form, freeUseEligible: e.target.checked })}
-                  />
-                  <span>{t("common.freeUseEligible")}</span>
-                </label>
-              </div>
-
-              <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => setShowCreate(false)}
-                  className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-medium"
-                >
-                  {t("common.cancel")}
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 rounded-lg bg-blue-600 text-white text-xs font-semibold cursor-pointer"
-                >
-                  {t("common.create")}
-                </button>
-              </div>
-            </form>
+      {/* Liquid Glass Create Room Dialog */}
+      <GlassModal
+        open={showCreate}
+        onClose={() => setShowCreate(false)}
+        title={t("rooms.newRoom")}
+      >
+        {createError && (
+          <div className="mb-3">
+            <AlertBanner tone="error" role="alert">
+              {createError}
+            </AlertBanner>
           </div>
-        </div>
-      )}
+        )}
+
+        <form onSubmit={handleCreateRoom} className="space-y-3.5 text-sm">
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className={labelCls}>{t("rooms.code")}</label>
+              <input
+                required
+                dir="ltr"
+                value={form.code}
+                onChange={(e) => setForm({ ...form, code: e.target.value })}
+                placeholder="B1-205"
+                className={inputCls}
+              />
+            </div>
+            <div>
+              <label className={labelCls}>{t("rooms.type")}</label>
+              <select
+                value={form.type}
+                onChange={(e) => setForm({ ...form, type: e.target.value })}
+                className={selectCls}
+              >
+                {ROOM_TYPES.map((rt) => (
+                  <option key={rt} value={rt}>
+                    {t(`roomType.${rt}`)}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label className={labelCls}>{t("rooms.name")}</label>
+            <input
+              required
+              value={form.name}
+              onChange={(e) => setForm({ ...form, name: e.target.value })}
+              className={inputCls}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div>
+              <label className={labelCls}>{t("common.building")}</label>
+              <select
+                value={form.buildingId}
+                onChange={(e) => {
+                  const b = hierarchyBuildings.find((x) => x.id === e.target.value);
+                  const bl = b?.blocks[0];
+                  const fl = bl?.floors[0];
+                  setForm({
+                    ...form,
+                    buildingId: e.target.value,
+                    blockId: bl?.id || "",
+                    floorId: fl?.id || "",
+                  });
+                }}
+                className={compactInputCls}
+              >
+                {hierarchyBuildings.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className={labelCls}>{t("common.block")}</label>
+              <select
+                value={form.blockId}
+                onChange={(e) => {
+                  const bl = selectedBuildingObj?.blocks.find((x) => x.id === e.target.value);
+                  setForm({
+                    ...form,
+                    blockId: e.target.value,
+                    floorId: bl?.floors[0]?.id || "",
+                  });
+                }}
+                className={compactInputCls}
+              >
+                {(selectedBuildingObj?.blocks || []).map((bl) => (
+                  <option key={bl.id} value={bl.id}>
+                    {bl.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className={labelCls}>{t("common.floor")}</label>
+              <select
+                value={form.floorId}
+                onChange={(e) => setForm({ ...form, floorId: e.target.value })}
+                className={compactInputCls}
+              >
+                {(selectedBlockObj?.floors || []).map((fl) => (
+                  <option key={fl.id} value={fl.id}>
+                    {fl.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2.5">
+            <div>
+              <label className={labelCls}>{t("common.normalCapacity")}</label>
+              <input
+                type="number"
+                min={1}
+                value={form.normalCapacity}
+                onChange={(e) => setForm({ ...form, normalCapacity: Number(e.target.value) })}
+                className={compactInputCls}
+              />
+            </div>
+            <div>
+              <label className={labelCls}>{t("common.maxCapacity")}</label>
+              <input
+                type="number"
+                min={1}
+                value={form.maxCapacity}
+                onChange={(e) => setForm({ ...form, maxCapacity: Number(e.target.value) })}
+                className={compactInputCls}
+              />
+            </div>
+            <div>
+              <label className={labelCls}>{t("common.unit")}</label>
+              <select
+                value={form.responsibleUnitId}
+                onChange={(e) => setForm({ ...form, responsibleUnitId: e.target.value })}
+                className={compactInputCls}
+              >
+                <option value="">{t("alloc.facultyPool")}</option>
+                {units.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.code}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-4 pt-1">
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-[#374151] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={form.wheelchairAccess}
+                onChange={(e) => setForm({ ...form, wheelchairAccess: e.target.checked })}
+                className="rounded border-[#CBD2DC] accent-[#B91C1C]"
+              />
+              <span>{t("common.wheelchairAccess")}</span>
+            </label>
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-[#374151] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={form.freeUseEligible}
+                onChange={(e) => setForm({ ...form, freeUseEligible: e.target.checked })}
+                className="rounded border-[#CBD2DC] accent-[#B91C1C]"
+              />
+              <span>{t("common.freeUseEligible")}</span>
+            </label>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-3 border-t border-slate-200/80">
+            <Button type="button" variant="secondary" onClick={() => setShowCreate(false)}>
+              {t("common.cancel")}
+            </Button>
+            <Button type="submit" variant="primary">
+              {t("common.create")}
+            </Button>
+          </div>
+        </form>
+      </GlassModal>
     </div>
   );
 }

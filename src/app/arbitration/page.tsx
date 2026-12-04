@@ -4,10 +4,9 @@ import { AccessDeniedCard } from "@/components/AccessDeniedCard";
 
 export default async function ArbitrationPage() {
   const user = await requireAuthenticatedUser();
-  const allowed = ["DEPT_HEAD", "FACULTY", "RECTORATE"].includes(user.role);
   return (
     <AuthenticatedPage user={user}>
-      {allowed ? <ArbitrationClient /> : <AccessDeniedCard />}
+      {user.role === "DEPT_HEAD" ? <ArbitrationClient /> : <AccessDeniedCard />}
     </AuthenticatedPage>
   );
 }

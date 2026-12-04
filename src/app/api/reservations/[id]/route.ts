@@ -2,7 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import QRCode from "qrcode";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
-import { canApproveReservation } from "@/lib/permissions";
+import {
+  canApproveReservation,
+  canArbitrateReservation,
+  canCancelReservation,
+  canReadReservation,
+} from "@/lib/permissions";
 import { findCompatibleAlternatives } from "@/lib/services/reservations";
 
 export async function GET(
@@ -16,7 +21,15 @@ export async function GET(
   const reservation = await prisma.reservation.findUnique({
     where: { id },
     include: {
-      room: { include: { building: true, responsibleUnit: true, floor: true, block: true } },
+      room: {
+        include: {
+          faculty: true,
+          building: true,
+          responsibleUnit: true,
+          floor: true,
+          block: true,
+        },
+      },
       requester: { select: { id: true, fullName: true, email: true, role: true, unit: true } },
       decidedBy: { select: { id: true, fullName: true, role: true } },
       affectedByMaintenance: true,
@@ -29,7 +42,10 @@ export async function GET(
 
   if (!reservation) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
-  // Generate QR data URL ONLY when CONFIRMED
+  if (!canReadReservation(user, reservation)) {
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  }
+
   let qrDataUrl: string | null = null;
   let verifyUrl: string | null = null;
   if (reservation.status === "CONFIRMED" && reservation.qrToken) {
@@ -42,7 +58,6 @@ export async function GET(
     });
   }
 
-  // If affected by maintenance, compute live compatible alternatives
   const alternatives = reservation.affectedByMaintenanceId
     ? await findCompatibleAlternatives({
         excludedRoomId: reservation.roomId,
@@ -61,7 +76,10 @@ export async function GET(
     verifyUrl,
     alternatives,
     canApprove: canApproveReservation(user, reservation.room),
-    canCancel:
-      reservation.requesterId === user.id || canApproveReservation(user, reservation.room),
+    canArbitrate:
+      reservation.arbitrationRequired &&
+      reservation.arbitrationStatus === "PENDING" &&
+      canArbitrateReservation(user, reservation.arbitrationScope, reservation.room),
+    canCancel: canCancelReservation(user, reservation),
   });
 }

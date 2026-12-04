@@ -12,31 +12,44 @@ export async function GET() {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
+  const roomScopeWhere =
+    user.role === "ATS_STAFF"
+      ? { facultyId: user.facultyId || "__none__" }
+      : { responsibleUnitId: user.unitId || "__none__" };
+
   const [contracts, rooms, tickets] = await Promise.all([
     prisma.maintenanceContract.findMany({
+      where: {
+        rooms: { some: { room: roomScopeWhere } },
+      },
       include: {
-        rooms: { include: { room: { select: { id: true, code: true, name: true, responsibleUnitId: true } } } },
+        rooms: {
+          include: {
+            room: { select: { id: true, code: true, name: true, facultyId: true, responsibleUnitId: true } },
+          },
+        },
         inspections: { orderBy: { inspectedAt: "desc" }, take: 10 },
       },
       orderBy: { nextInspectionDate: "asc" },
     }),
     prisma.room.findMany({
-      select: { id: true, code: true, name: true, responsibleUnitId: true, responsibleStaffId: true },
+      where: roomScopeWhere,
+      select: { id: true, code: true, name: true, facultyId: true, responsibleUnitId: true, responsibleStaffId: true },
       orderBy: { code: "asc" },
     }),
     prisma.maintenanceTicket.findMany({
-      where: { status: { in: ["ACCEPTED", "CLOSED", "SCHEDULED", "IN_PROGRESS"] } },
+      where: {
+        room: roomScopeWhere,
+        status: { in: ["ACCEPTED", "CLOSED", "SCHEDULED", "IN_PROGRESS"] },
+      },
       include: {
-        room: { select: { id: true, code: true, name: true, responsibleUnitId: true, responsibleStaffId: true } },
+        room: { select: { id: true, code: true, name: true, facultyId: true, responsibleUnitId: true, responsibleStaffId: true } },
       },
       orderBy: { updatedAt: "desc" },
     }),
   ]);
 
-  const scopedRooms =
-    user.role === "LAB_DIRECTOR"
-      ? rooms.filter((r) => isWithinRoomScope(user, r))
-      : rooms;
+  const scopedRooms = rooms.filter((r) => isWithinRoomScope(user, r));
   const scopedRoomIds = new Set(scopedRooms.map((r) => r.id));
 
   const costsByRoomMap = new Map<
@@ -98,6 +111,14 @@ export async function POST(req: NextRequest) {
   const body = await req.json().catch(() => null);
   const parsed = createContractSchema.safeParse(body);
   if (!parsed.success) return NextResponse.json({ error: "Invalid contract" }, { status: 400 });
+
+  const targetRooms = await prisma.room.findMany({
+    where: { id: { in: parsed.data.roomIds } },
+    select: { id: true, facultyId: true, responsibleUnitId: true, responsibleStaffId: true },
+  });
+  if (targetRooms.length !== parsed.data.roomIds.length || targetRooms.some((r) => !isWithinRoomScope(user, r))) {
+    return NextResponse.json({ error: "Forbidden: cross-faculty contract room target" }, { status: 403 });
+  }
 
   const code = `CTR-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
   const contract = await prisma.maintenanceContract.create({

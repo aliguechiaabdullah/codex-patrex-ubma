@@ -2,19 +2,23 @@
 
 import React, { useState } from "react";
 import { useRouter } from "next/navigation";
-import { AlertCircle, KeyRound, Lock, Mail } from "lucide-react";
-import { PatrexLogo } from "./PatrexLogo";
+import { KeyRound, Lock, Mail } from "lucide-react";
+import { UbmaBrand } from "./UbmaBrand";
 import { LanguageSwitcher } from "./AppShell";
 import { useI18n } from "./I18nProvider";
+import { AlertBanner, Button, inputCls, labelCls } from "./ui/Primitives";
 
 const DEMO_ACCOUNTS = [
-  { role: "TEACHER", email: "teacher@patrex.local", label: "Enseignant / Teacher" },
-  { role: "STUDENT", email: "student@patrex.local", label: "Étudiant / Student" },
-  { role: "ATS_STAFF", email: "ats@patrex.local", label: "ATS Staff" },
-  { role: "DEPT_HEAD", email: "dept.info@patrex.local", label: "Chef Dép. Info" },
-  { role: "FACULTY", email: "faculty@patrex.local", label: "Faculté / Faculty" },
-  { role: "RECTORATE", email: "rectorate@patrex.local", label: "Rectorat / Rectorate" },
-  { role: "LAB_DIRECTOR", email: "lab.dir@patrex.local", label: "Lab Director" },
+  { role: "FACULTY", sub: "FAC-SI (A)", email: "faculty@patrex.local" },
+  { role: "FACULTY", sub: "FAC-SCI (B)", email: "faculty.b@patrex.local" },
+  { role: "DEPT_HEAD", sub: "DEPT-INFO", email: "dept.info@patrex.local" },
+  { role: "DEPT_HEAD", sub: "DEPT-MECA", email: "dept.meca@patrex.local" },
+  { role: "DEPT_HEAD", sub: "DEPT-MATH", email: "dept.math@patrex.local" },
+  { role: "TEACHER", sub: "DEPT-INFO", email: "teacher@patrex.local" },
+  { role: "TEACHER", sub: "DEPT-MECA", email: "teacher.meca@patrex.local" },
+  { role: "STUDENT", sub: "FREE USE", email: "student@patrex.local" },
+  { role: "ATS_STAFF", sub: "FAC-SI (A)", email: "ats@patrex.local" },
+  { role: "RECTORATE", sub: "ANALYTICS", email: "rectorate@patrex.local" },
 ];
 
 export function LoginForm({ demoEnabled }: { demoEnabled: boolean }) {
@@ -55,34 +59,38 @@ export function LoginForm({ demoEnabled }: { demoEnabled: boolean }) {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col justify-center py-8 px-4 sm:px-6">
-      <div className="max-w-md w-full mx-auto">
-        <div className="flex items-center justify-between mb-6">
-          <PatrexLogo variant="lockup" size={32} />
-          <LanguageSwitcher />
+    <div className="min-h-screen bg-[#F5F6F8] flex flex-col justify-center py-8 px-4 sm:px-6">
+      <div className="max-w-lg w-full mx-auto space-y-4">
+        {/* Institutional Header Bar */}
+        <div className="surface-card rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 border-t-4 border-t-[#B91C1C]">
+          <UbmaBrand size={36} />
+          <LanguageSwitcher compact />
         </div>
 
-        <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6 sm:p-8">
-          <h1 className="text-xl font-bold text-slate-900">{t("auth.title")}</h1>
-          <p className="text-sm text-slate-600 mt-1">{t("auth.subtitle")}</p>
+        {/* Sign-in Card */}
+        <div className="surface-card rounded-xl p-6 sm:p-8">
+          <div className="space-y-1">
+            <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[#111827]">
+              {t("auth.title")}
+            </h1>
+            <p className="text-sm text-[#4B5563]">{t("auth.subtitle")}</p>
+          </div>
 
           {error && (
-            <div
-              role="alert"
-              className="mt-4 p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-sm flex items-start gap-2"
-            >
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{error}</span>
+            <div className="mt-4">
+              <AlertBanner tone="error" role="alert">
+                {error}
+              </AlertBanner>
             </div>
           )}
 
           <form onSubmit={submitLogin} className="mt-6 space-y-4">
             <div>
-              <label htmlFor="email" className="block text-sm font-medium text-slate-700 mb-1">
+              <label htmlFor="email" className={labelCls}>
                 {t("auth.email")}
               </label>
               <div className="relative">
-                <Mail className="w-4 h-4 text-slate-400 absolute start-3 top-3" aria-hidden="true" />
+                <Mail className="w-4 h-4 text-[#6B7280] absolute start-3.5 top-3.5" aria-hidden="true" />
                 <input
                   id="email"
                   name="email"
@@ -92,17 +100,17 @@ export function LoginForm({ demoEnabled }: { demoEnabled: boolean }) {
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="name@patrex.local"
-                  className="w-full ps-9 pe-3 py-2 rounded-lg border border-slate-300 text-sm focus:border-blue-600 focus:outline-none"
+                  className={`${inputCls} ps-10`}
                 />
               </div>
             </div>
 
             <div>
-              <label htmlFor="password" className="block text-sm font-medium text-slate-700 mb-1">
+              <label htmlFor="password" className={labelCls}>
                 {t("auth.password")}
               </label>
               <div className="relative">
-                <Lock className="w-4 h-4 text-slate-400 absolute start-3 top-3" aria-hidden="true" />
+                <Lock className="w-4 h-4 text-[#6B7280] absolute start-3.5 top-3.5" aria-hidden="true" />
                 <input
                   id="password"
                   name="password"
@@ -112,43 +120,51 @@ export function LoginForm({ demoEnabled }: { demoEnabled: boolean }) {
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••"
-                  className="w-full ps-9 pe-3 py-2 rounded-lg border border-slate-300 text-sm focus:border-blue-600 focus:outline-none"
+                  className={`${inputCls} ps-10`}
                 />
               </div>
             </div>
 
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full py-2.5 px-4 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-semibold text-sm transition-colors cursor-pointer"
-            >
+            <Button type="submit" variant="primary" size="lg" disabled={loading} className="w-full">
               {loading ? t("auth.signingIn") : t("auth.signIn")}
-            </button>
+            </Button>
           </form>
 
           {demoEnabled && (
-            <div className="mt-6 pt-5 border-t border-slate-200">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 mb-1">
-                <KeyRound className="w-3.5 h-3.5 text-blue-600" aria-hidden="true" />
+            <div className="mt-6 pt-5 border-t border-[#E2E5EA]">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-[#111827] mb-1">
+                <KeyRound className="w-3.5 h-3.5 text-[#B91C1C]" aria-hidden="true" />
                 <span>{t("auth.demoAccounts")}</span>
               </div>
-              <p className="text-xs text-slate-500 mb-3">{t("auth.demoHint")}</p>
-              <div className="grid grid-cols-2 gap-2">
-                {DEMO_ACCOUNTS.map((acc) => (
-                  <button
-                    key={acc.email}
-                    type="button"
-                    onClick={() => fillDemo(acc.email)}
-                    className="text-start px-2.5 py-2 rounded-lg border border-slate-200 hover:border-blue-400 hover:bg-blue-50/50 transition-colors cursor-pointer"
-                  >
-                    <div className="text-xs font-semibold text-slate-900">
-                      {t(`role.${acc.role}`)}
-                    </div>
-                    <div className="text-[11px] text-slate-500 truncate ltr-code">
-                      {acc.email}
-                    </div>
-                  </button>
-                ))}
+              <p className="text-xs text-[#4B5563] mb-3">{t("auth.demoHint")}</p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {DEMO_ACCOUNTS.map((acc) => {
+                  const selected = email === acc.email;
+                  return (
+                    <button
+                      key={acc.email}
+                      type="button"
+                      onClick={() => fillDemo(acc.email)}
+                      className={`text-start px-3 py-2 rounded-lg border ui-transition cursor-pointer ${
+                        selected
+                          ? "bg-[#FEF2F2] border-[#B91C1C] ring-2 ring-[#B91C1C]/15"
+                          : "bg-[#F9FAFB] border-[#E2E5EA] hover:border-[#B91C1C]/50 hover:bg-[#FEF2F2]/40"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-[#111827]">
+                          {t(`role.${acc.role}`)}
+                        </span>
+                        <span className="text-[10px] font-bold text-[#4B5563] ltr-code">
+                          {acc.sub}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-[#4B5563] truncate ltr-code mt-0.5">
+                        {acc.email}
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           )}

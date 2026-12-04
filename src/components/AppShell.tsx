@@ -8,6 +8,7 @@ import {
   Bell,
   Building2,
   CalendarDays,
+  CalendarPlus,
   CheckSquare,
   Code2,
   DoorOpen,
@@ -17,12 +18,11 @@ import {
   LogOut,
   Menu,
   Scale,
-  Settings,
   ShieldCheck,
   Wrench,
   X,
 } from "lucide-react";
-import { PatrexLogo } from "./PatrexLogo";
+import { UbmaBrand } from "./UbmaBrand";
 import { useI18n } from "./I18nProvider";
 import type { SessionUser } from "@/lib/permissions";
 import type { Locale } from "@/lib/i18n/types";
@@ -33,26 +33,30 @@ export function LanguageSwitcher({ compact = false }: { compact?: boolean }) {
 
   return (
     <div
-      className="inline-flex items-center rounded-lg border border-slate-200 bg-white p-0.5 text-xs font-medium"
+      className="inline-flex items-center rounded-lg bg-[#F1F3F5] border border-[#E2E5EA] p-0.5 text-xs font-semibold"
       role="group"
       aria-label={t("lang.label")}
     >
-      {!compact && <Globe className="w-3.5 h-3.5 text-slate-500 ms-1.5 me-1 shrink-0" aria-hidden="true" />}
-      {locales.map((loc) => (
-        <button
-          key={loc}
-          type="button"
-          onClick={() => setLocale(loc)}
-          data-testid={`lang-btn-${loc}`}
-          className={`px-2 py-1 rounded-md transition-colors cursor-pointer ${
-            locale === loc
-              ? "bg-slate-900 text-white"
-              : "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
-          }`}
-        >
-          {loc.toUpperCase()}
-        </button>
-      ))}
+      {!compact && <Globe className="w-3.5 h-3.5 text-[#4B5563] ms-2 me-1 shrink-0" aria-hidden="true" />}
+      {locales.map((loc) => {
+        const active = locale === loc;
+        return (
+          <button
+            key={loc}
+            type="button"
+            onClick={() => setLocale(loc)}
+            data-testid={`lang-btn-${loc}`}
+            aria-pressed={active}
+            className={`px-2.5 py-1.5 rounded-md ui-transition cursor-pointer ${
+              active
+                ? "bg-white text-[#111827] border border-[#E2E5EA] shadow-xs"
+                : "text-[#4B5563] hover:text-[#111827]"
+            }`}
+          >
+            {loc.toUpperCase()}
+          </button>
+        );
+      })}
     </div>
   );
 }
@@ -71,40 +75,47 @@ export function AppShell({
   const { t, locale } = useI18n();
   const [mobileOpen, setMobileOpen] = useState(false);
 
-  const mainNav = [
-    { href: "/", label: t("nav.dashboard"), icon: LayoutDashboard },
-    { href: "/rooms", label: t("nav.rooms"), icon: DoorOpen },
-    { href: "/reservations", label: t("nav.myReservations"), icon: CheckSquare },
-    { href: "/calendar", label: t("nav.calendar"), icon: CalendarDays },
-    { href: "/maintenance", label: t("nav.maintenance"), icon: Wrench },
-    {
-      href: "/notifications",
-      label: t("nav.notifications"),
-      icon: Bell,
-      badge: unreadNotifications > 0 ? unreadNotifications : undefined,
-    },
-  ];
+  const isRectorate = user.role === "RECTORATE";
+  const isFaculty = user.role === "FACULTY";
+  const isDeptHead = user.role === "DEPT_HEAD";
+  const isAts = user.role === "ATS_STAFF";
+  const canBook = ["STUDENT", "TEACHER", "DEPT_HEAD", "LAB_DIRECTOR"].includes(user.role);
+  const canReportFault = !isRectorate;
 
-  const isStaff = ["ATS_STAFF", "DEPT_HEAD", "FACULTY", "RECTORATE", "LAB_DIRECTOR"].includes(
-    user.role
-  );
-  const canApprove = isStaff;
-  const canArbitrate = ["DEPT_HEAD", "FACULTY", "RECTORATE"].includes(user.role);
-  const canReports = isStaff;
-  const canProperty = isStaff;
-  const canContracts = ["ATS_STAFF", "FACULTY", "RECTORATE", "LAB_DIRECTOR"].includes(user.role);
-  const canIntegrations = ["ATS_STAFF", "DEPT_HEAD", "FACULTY", "RECTORATE"].includes(user.role);
-  const canSettings = user.role === "RECTORATE";
+  // Build role-accurate navigation strictly aligned with UBMA Patrex policy
+  const mainNav = isRectorate
+    ? [
+        { href: "/", label: t("nav.dashboard"), icon: LayoutDashboard },
+        { href: "/reports", label: t("nav.reports"), icon: BarChart3 },
+      ]
+    : [
+        { href: "/", label: t("nav.dashboard"), icon: LayoutDashboard },
+        { href: "/rooms", label: t("nav.rooms"), icon: DoorOpen },
+        ...(canBook ? [{ href: "/reservations", label: t("nav.myReservations"), icon: CheckSquare }] : []),
+        { href: "/calendar", label: t("nav.calendar"), icon: CalendarDays },
+        { href: "/maintenance", label: t("nav.maintenance"), icon: Wrench },
+        {
+          href: "/notifications",
+          label: t("nav.notifications"),
+          icon: Bell,
+          badge: unreadNotifications > 0 ? unreadNotifications : undefined,
+        },
+      ];
 
-  const adminNav = [
-    ...(canApprove ? [{ href: "/approvals", label: t("nav.approvals"), icon: ShieldCheck }] : []),
-    ...(canArbitrate ? [{ href: "/arbitration", label: t("nav.arbitration"), icon: Scale }] : []),
-    ...(canReports ? [{ href: "/reports", label: t("nav.reports"), icon: BarChart3 }] : []),
-    ...(canProperty ? [{ href: "/property", label: t("nav.property"), icon: Building2 }] : []),
-    ...(canContracts ? [{ href: "/contracts", label: t("nav.contracts"), icon: FileSpreadsheet }] : []),
-    ...(canIntegrations ? [{ href: "/integrations", label: t("nav.integrations"), icon: Code2 }] : []),
-    ...(canSettings ? [{ href: "/settings", label: t("nav.settings"), icon: Settings }] : []),
-  ];
+  const adminNav = isRectorate
+    ? []
+    : [
+        ...(isDeptHead ? [{ href: "/approvals", label: t("nav.approvals"), icon: ShieldCheck }] : []),
+        ...(isDeptHead ? [{ href: "/arbitration", label: t("nav.arbitration"), icon: Scale }] : []),
+        ...(isFaculty || isDeptHead || isAts
+          ? [{ href: "/reports", label: t("nav.reports"), icon: BarChart3 }]
+          : []),
+        ...(isAts || isFaculty ? [{ href: "/property", label: t("nav.property"), icon: Building2 }] : []),
+        ...(isAts || user.role === "LAB_DIRECTOR"
+          ? [{ href: "/contracts", label: t("nav.contracts"), icon: FileSpreadsheet }]
+          : []),
+        ...(isAts || isDeptHead ? [{ href: "/integrations", label: t("nav.integrations"), icon: Code2 }] : []),
+      ];
 
   async function handleLogout() {
     await fetch("/api/auth/logout", { method: "POST" });
@@ -115,24 +126,37 @@ export function AppShell({
   const displayUserName = locale === "ar" && user.fullNameAr ? user.fullNameAr : user.fullName;
 
   const sidebarContent = (
-    <div className="flex flex-col h-full bg-slate-900 text-slate-100 w-64">
-      <div className="flex items-center justify-between h-16 px-5 border-b border-slate-800">
-        <Link href="/" className="flex items-center gap-2 focus-visible:outline-white">
-          <PatrexLogo variant="mono-light" size={26} />
+    <div className="flex flex-col h-full ubma-nav-rail w-[264px] text-[#111827]">
+      <div className="flex items-center justify-between py-3.5 px-4 border-b border-[#E2E5EA]">
+        <Link href="/" className="flex items-center rounded-lg min-w-0">
+          <UbmaBrand size={32} />
         </Link>
         <button
           type="button"
           onClick={() => setMobileOpen(false)}
-          className="lg:hidden p-1.5 rounded-md text-slate-400 hover:text-white hover:bg-slate-800"
+          className="lg:hidden p-2 rounded-lg text-[#4B5563] hover:text-[#111827] hover:bg-[#F1F3F5] ui-transition cursor-pointer"
           aria-label={t("common.close")}
         >
           <X className="w-5 h-5" />
         </button>
       </div>
 
-      <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-6" aria-label="Main navigation">
+      {canBook && (
+        <div className="px-3 pt-4 pb-1">
+          <Link
+            href="/reservations/new"
+            onClick={() => setMobileOpen(false)}
+            className="w-full min-h-[42px] flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-sm font-semibold border border-[#991B1B] ui-transition"
+          >
+            <CalendarPlus className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>{t("dash.bookRoom")}</span>
+          </Link>
+        </div>
+      )}
+
+      <nav className="flex-1 overflow-y-auto px-3 py-3 space-y-5" aria-label="Main navigation">
         <div>
-          <p className="px-3 mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+          <p className="px-3 mb-1.5 text-[11px] font-bold uppercase tracking-wider text-[#6B7280]">
             {t("nav.section.main")}
           </p>
           <ul className="space-y-1">
@@ -144,18 +168,22 @@ export function AppShell({
                   <Link
                     href={item.href}
                     onClick={() => setMobileOpen(false)}
-                    className={`flex items-center justify-between px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
+                    aria-current={active ? "page" : undefined}
+                    className={`flex items-center justify-between px-3 py-2.5 rounded-lg text-[13.5px] font-medium ui-transition ${
                       active
-                        ? "bg-blue-600 text-white"
-                        : "text-slate-300 hover:bg-slate-800 hover:text-white"
+                        ? "bg-[#FEF2F2] text-[#991B1B] font-semibold border-s-2 border-[#B91C1C]"
+                        : "text-[#374151] hover:bg-[#F1F3F5] hover:text-[#111827]"
                     }`}
                   >
                     <span className="flex items-center gap-2.5 min-w-0">
-                      <item.icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <item.icon
+                        className={`w-4 h-4 shrink-0 ${active ? "text-[#B91C1C]" : "text-[#6B7280]"}`}
+                        aria-hidden="true"
+                      />
                       <span className="truncate">{item.label}</span>
                     </span>
-                    {item.badge ? (
-                      <span className="px-1.5 py-0.5 text-[11px] font-semibold rounded-full bg-rose-500 text-white">
+                    {"badge" in item && item.badge ? (
+                      <span className="px-1.5 py-0.5 text-[11px] font-bold rounded-full bg-[#B91C1C] text-white leading-none">
                         {item.badge}
                       </span>
                     ) : null}
@@ -168,7 +196,7 @@ export function AppShell({
 
         {adminNav.length > 0 && (
           <div>
-            <p className="px-3 mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            <p className="px-3 mb-1.5 text-[11px] font-bold uppercase tracking-wider text-[#6B7280]">
               {t("nav.section.operations")}
             </p>
             <ul className="space-y-1">
@@ -179,13 +207,17 @@ export function AppShell({
                     <Link
                       href={item.href}
                       onClick={() => setMobileOpen(false)}
-                      className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
+                      aria-current={active ? "page" : undefined}
+                      className={`flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-[13.5px] font-medium ui-transition ${
                         active
-                          ? "bg-blue-600 text-white"
-                          : "text-slate-300 hover:bg-slate-800 hover:text-white"
+                          ? "bg-[#FEF2F2] text-[#991B1B] font-semibold border-s-2 border-[#B91C1C]"
+                          : "text-[#374151] hover:bg-[#F1F3F5] hover:text-[#111827]"
                       }`}
                     >
-                      <item.icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <item.icon
+                        className={`w-4 h-4 shrink-0 ${active ? "text-[#B91C1C]" : "text-[#6B7280]"}`}
+                        aria-hidden="true"
+                      />
                       <span className="truncate">{item.label}</span>
                     </Link>
                   </li>
@@ -196,18 +228,22 @@ export function AppShell({
         )}
       </nav>
 
-      <div className="p-3 border-t border-slate-800">
-        <div className="px-3 py-2 rounded-lg bg-slate-800/70 mb-2">
-          <div className="text-sm font-semibold text-white truncate">{displayUserName}</div>
-          <div className="text-xs text-blue-300 font-medium">{t(`role.${user.role}`)}</div>
-          {user.unitCode && (
-            <div className="text-[11px] text-slate-400 ltr-code mt-0.5">{user.unitCode}</div>
-          )}
+      <div className="p-3 border-t border-[#E2E5EA] space-y-2">
+        <div className="px-3 py-2.5 rounded-lg bg-[#F5F6F8] border border-[#E2E5EA]">
+          <div className="text-sm font-semibold text-[#111827] truncate">{displayUserName}</div>
+          <div className="flex items-center justify-between gap-2 mt-1">
+            <span className="text-xs font-semibold text-[#B91C1C]">{t(`role.${user.role}`)}</span>
+            {(user.unitCode || user.facultyCode) && (
+              <span className="text-[11px] text-[#4B5563] ltr-code">
+                {user.unitCode || user.facultyCode}
+              </span>
+            )}
+          </div>
         </div>
         <button
           type="button"
           onClick={handleLogout}
-          className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition-colors cursor-pointer"
+          className="w-full min-h-[38px] flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-semibold text-[#4B5563] hover:bg-[#F1F3F5] hover:text-[#111827] ui-transition cursor-pointer"
         >
           <LogOut className="w-4 h-4 shrink-0 rtl:rotate-180" aria-hidden="true" />
           <span>{t("nav.logout")}</span>
@@ -217,65 +253,74 @@ export function AppShell({
   );
 
   return (
-    <div className="min-h-screen flex bg-slate-50 text-slate-900">
-      {/* Desktop Sidebar */}
-      <aside className="hidden lg:block shrink-0 border-e border-slate-200">{sidebarContent}</aside>
+    <div className="min-h-screen flex text-[#111827] bg-[#F5F6F8]">
+      <aside className="hidden lg:block shrink-0 sticky top-0 h-screen z-20">{sidebarContent}</aside>
 
-      {/* Mobile Drawer */}
       {mobileOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
-          <div className="fixed inset-0 bg-slate-900/50" onClick={() => setMobileOpen(false)} />
-          <div className="relative z-10 flex">{sidebarContent}</div>
+          <div
+            className="fixed inset-0 bg-[#111827]/40"
+            onClick={() => setMobileOpen(false)}
+          />
+          <div className="relative z-10 flex h-full">{sidebarContent}</div>
         </div>
       )}
 
-      {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="sticky top-0 z-30 h-16 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={() => setMobileOpen(true)}
-              className="lg:hidden p-2 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-100"
-              aria-label="Menu"
-            >
-              <Menu className="w-5 h-5" />
-            </button>
-            <div className="lg:hidden">
-              <PatrexLogo variant="lockup" size={24} />
+        <header className="sticky top-0 z-30 ubma-topbar">
+          <div className="max-w-7xl mx-auto h-14 px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                onClick={() => setMobileOpen(true)}
+                className="lg:hidden min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg bg-[#F5F6F8] border border-[#E2E5EA] text-[#111827] hover:bg-[#E5E7EB] ui-transition cursor-pointer"
+                aria-label="Menu"
+              >
+                <Menu className="w-4 h-4" />
+              </button>
+              <Link href="/" className="lg:hidden min-w-0">
+                <UbmaBrand size={26} compact showSubtitle={false} />
+              </Link>
+              <span className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold bg-[#F1F3F5] text-[#374151] border border-[#E2E5EA]">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#047857]" aria-hidden="true" />
+                <span>{t("app.tagline")}</span>
+              </span>
             </div>
-            <span className="hidden md:inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-slate-100 text-slate-600 ltr-code">
-              {t("app.moduleRef")}
-            </span>
-          </div>
 
-          <div className="flex items-center gap-2 sm:gap-3">
-            <Link
-              href="/maintenance/report"
-              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 transition-colors"
-            >
-              <Wrench className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>{t("nav.quickReport")}</span>
-            </Link>
-
-            <LanguageSwitcher compact />
-
-            <Link
-              href="/notifications"
-              className="relative p-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100"
-              aria-label={t("nav.notifications")}
-            >
-              <Bell className="w-4 h-4" />
-              {unreadNotifications > 0 && (
-                <span className="absolute -top-1 -end-1 w-4 h-4 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center">
-                  {unreadNotifications > 9 ? "9+" : unreadNotifications}
-                </span>
+            <div className="flex items-center gap-2 shrink-0">
+              {canReportFault && (
+                <Link
+                  href="/maintenance/report"
+                  className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#FFFBEB] text-[#78350F] border border-[#FDE68A] hover:bg-[#FEF3C7] ui-transition"
+                >
+                  <Wrench className="w-3.5 h-3.5 text-[#D97706]" aria-hidden="true" />
+                  <span>{t("nav.quickReport")}</span>
+                </Link>
               )}
-            </Link>
+
+              <LanguageSwitcher compact />
+
+              {!isRectorate && (
+                <Link
+                  href="/notifications"
+                  className="relative min-w-[38px] min-h-[38px] flex items-center justify-center rounded-lg bg-[#F5F6F8] border border-[#E2E5EA] text-[#374151] hover:bg-[#E5E7EB] ui-transition"
+                  aria-label={t("nav.notifications")}
+                >
+                  <Bell className="w-4 h-4" />
+                  {unreadNotifications > 0 && (
+                    <span className="absolute -top-1 -end-1 min-w-4 h-4 px-1 rounded-full bg-[#B91C1C] text-white text-[10px] font-bold flex items-center justify-center">
+                      {unreadNotifications > 9 ? "9+" : unreadNotifications}
+                    </span>
+                  )}
+                </Link>
+              )}
+            </div>
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto">{children}</main>
+        <main className="flex-1 px-3 sm:px-6 py-5 sm:py-6 max-w-7xl w-full mx-auto min-w-0">
+          {children}
+        </main>
       </div>
     </div>
   );

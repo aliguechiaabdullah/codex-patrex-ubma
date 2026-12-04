@@ -19,6 +19,55 @@ export interface RoomOccupancyRow {
   occupancyRate: number;
 }
 
+export interface FacultyAggregateRow {
+  facultyId: string;
+  code: string;
+  name: string;
+  nameEn: string;
+  nameAr: string;
+  totalRooms: number;
+  allocatedRooms: number;
+  unallocatedRooms: number;
+  bookedHours: number;
+  availableHours: number;
+  occupancyRate: number;
+}
+
+export interface BuildingAggregateRow {
+  buildingId: string;
+  code: string;
+  name: string;
+  nameEn: string;
+  nameAr: string;
+  facultyCode: string;
+  totalRooms: number;
+  bookedHours: number;
+  availableHours: number;
+  occupancyRate: number;
+}
+
+export interface RectorateAnalyticsSummary {
+  month: string;
+  totalFaculties: number;
+  totalBuildings: number;
+  totalRooms: number;
+  allocatedRooms: number;
+  unallocatedRooms: number;
+  averageOccupancyRate: number;
+  byFaculty: FacultyAggregateRow[];
+  byBuilding: BuildingAggregateRow[];
+  usageBreakdown: Array<{ usageType: string; bookingsCount: number; hours: number }>;
+  monthlyTrend: Array<{ month: string; confirmedCount: number; hours: number }>;
+  maintenanceCounts: {
+    total: number;
+    REPORTED: number;
+    SCHEDULED: number;
+    IN_PROGRESS: number;
+    ACCEPTED: number;
+    CLOSED: number;
+  };
+}
+
 export interface MonthlyOccupancyReport {
   month: string; // YYYY-MM
   buildingId: string | null;
@@ -30,6 +79,7 @@ export interface MonthlyOccupancyReport {
   rooms: RoomOccupancyRow[];
   underusedRooms: RoomOccupancyRow[];
   peakHours: Array<{ hour: string; bookedRoomHours: number }>;
+  aggregateSummary?: RectorateAnalyticsSummary;
 }
 
 function overlapHours(aStart: Date, aEnd: Date, bStart: Date, bEnd: Date): number {
@@ -42,6 +92,9 @@ function overlapHours(aStart: Date, aEnd: Date, bStart: Date, bEnd: Date): numbe
 export async function computeMonthlyOccupancyReport(params: {
   month: string; // YYYY-MM
   buildingId?: string | null;
+  facultyId?: string | null;
+  responsibleUnitId?: string | null;
+  includeUniversityAggregates?: boolean;
 }): Promise<MonthlyOccupancyReport> {
   const [yearStr, monStr] = params.month.split("-");
   const year = Number(yearStr) || new Date().getFullYear();
@@ -64,6 +117,8 @@ export async function computeMonthlyOccupancyReport(params: {
     where: {
       status: { not: "INACTIVE" },
       ...(params.buildingId ? { buildingId: params.buildingId } : {}),
+      ...(params.facultyId ? { facultyId: params.facultyId } : {}),
+      ...(params.responsibleUnitId ? { responsibleUnitId: params.responsibleUnitId } : {}),
     },
     include: {
       building: { select: { name: true } },
@@ -165,6 +220,10 @@ export async function computeMonthlyOccupancyReport(params: {
     bookedRoomHours: Number(hrs.toFixed(1)),
   }));
 
+  const aggregateSummary = params.includeUniversityAggregates
+    ? await computeRectorateAnalytics(params.month)
+    : undefined;
+
   return {
     month: params.month,
     buildingId: params.buildingId ?? null,
@@ -180,6 +239,195 @@ export async function computeMonthlyOccupancyReport(params: {
     rooms: rows,
     underusedRooms,
     peakHours,
+    ...(aggregateSummary ? { aggregateSummary } : {}),
+  };
+}
+
+/**
+ * Strictly aggregate campus analytics for Rectorate (no individual bookings or requester identities).
+ */
+export async function computeRectorateAnalytics(month: string): Promise<RectorateAnalyticsSummary> {
+  const [yearStr, monStr] = month.split("-");
+  const year = Number(yearStr) || new Date().getFullYear();
+  const mon = Number(monStr) || new Date().getMonth() + 1;
+
+  const monthStart = new Date(Date.UTC(year, mon - 1, 1, 0, 0, 0) - 3600 * 1000);
+  const nextMonthStart = new Date(Date.UTC(year, mon, 1, 0, 0, 0) - 3600 * 1000);
+  const daysInMonth = new Date(Date.UTC(year, mon, 0)).getUTCDate();
+
+  let operationalDays = 0;
+  for (let d = 1; d <= daysInMonth; d++) {
+    const dow = new Date(Date.UTC(year, mon - 1, d)).getUTCDay();
+    if (dow !== 5) operationalDays++;
+  }
+  const grossAvailableHours = operationalDays * 10;
+
+  const [faculties, buildings, rooms, confirmedRes, maintTickets, trendStart] = await Promise.all([
+    prisma.faculty.findMany({ orderBy: { code: "asc" } }),
+    prisma.building.findMany({
+      include: { faculty: { select: { code: true } } },
+      orderBy: { code: "asc" },
+    }),
+    prisma.room.findMany({
+      where: { status: { not: "INACTIVE" } },
+      select: { id: true, facultyId: true, buildingId: true, responsibleUnitId: true },
+    }),
+    prisma.reservation.findMany({
+      where: {
+        status: "CONFIRMED",
+        startTime: { lt: nextMonthStart },
+        endTime: { gt: monthStart },
+      },
+      select: { roomId: true, usageType: true, startTime: true, endTime: true },
+    }),
+    prisma.maintenanceTicket.findMany({
+      select: { status: true, roomId: true, scheduledStart: true, scheduledEnd: true },
+    }),
+    Promise.resolve(new Date(Date.UTC(year, mon - 4, 1, 0, 0, 0) - 3600 * 1000)),
+  ]);
+
+  const trendReservations = await prisma.reservation.findMany({
+    where: {
+      status: "CONFIRMED",
+      startTime: { gte: trendStart, lt: nextMonthStart },
+    },
+    select: { startTime: true, endTime: true },
+  });
+
+  const roomFacultyMap = new Map(rooms.map((r) => [r.id, r.facultyId]));
+  const roomBuildingMap = new Map(rooms.map((r) => [r.id, r.buildingId]));
+
+  const bookedByRoom = new Map<string, number>();
+  const usageMap = new Map<string, { bookingsCount: number; hours: number }>();
+
+  for (const res of confirmedRes) {
+    const hrs = overlapHours(res.startTime, res.endTime, monthStart, nextMonthStart);
+    bookedByRoom.set(res.roomId, (bookedByRoom.get(res.roomId) || 0) + hrs);
+    const prev = usageMap.get(res.usageType) || { bookingsCount: 0, hours: 0 };
+    prev.bookingsCount += 1;
+    prev.hours += hrs;
+    usageMap.set(res.usageType, prev);
+  }
+
+  const maintByRoom = new Map<string, number>();
+  const maintenanceCounts = {
+    total: maintTickets.length,
+    REPORTED: 0,
+    SCHEDULED: 0,
+    IN_PROGRESS: 0,
+    ACCEPTED: 0,
+    CLOSED: 0,
+  };
+  for (const mt of maintTickets) {
+    maintenanceCounts[mt.status] += 1;
+    if (
+      mt.scheduledStart &&
+      mt.scheduledEnd &&
+      ["SCHEDULED", "IN_PROGRESS", "ACCEPTED", "CLOSED"].includes(mt.status)
+    ) {
+      const mHrs = overlapHours(mt.scheduledStart, mt.scheduledEnd, monthStart, nextMonthStart);
+      maintByRoom.set(mt.roomId, (maintByRoom.get(mt.roomId) || 0) + mHrs);
+    }
+  }
+
+  const byFaculty: FacultyAggregateRow[] = faculties.map((f) => {
+    const fRooms = rooms.filter((r) => r.facultyId === f.id);
+    const allocatedRooms = fRooms.filter((r) => r.responsibleUnitId !== null).length;
+    const bookedHours = Number(
+      fRooms.reduce((sum, r) => sum + (bookedByRoom.get(r.id) || 0), 0).toFixed(1)
+    );
+    const availableHours = Number(
+      fRooms
+        .reduce((sum, r) => sum + Math.max(0, grossAvailableHours - (maintByRoom.get(r.id) || 0)), 0)
+        .toFixed(1)
+    );
+    const occupancyRate =
+      availableHours > 0 ? Math.min(100, Number(((bookedHours / availableHours) * 100).toFixed(1))) : 0;
+    return {
+      facultyId: f.id,
+      code: f.code,
+      name: f.name,
+      nameEn: f.nameEn,
+      nameAr: f.nameAr,
+      totalRooms: fRooms.length,
+      allocatedRooms,
+      unallocatedRooms: fRooms.length - allocatedRooms,
+      bookedHours,
+      availableHours,
+      occupancyRate,
+    };
+  });
+
+  const byBuilding: BuildingAggregateRow[] = buildings.map((b) => {
+    const bRooms = rooms.filter((r) => r.buildingId === b.id);
+    const bookedHours = Number(
+      bRooms.reduce((sum, r) => sum + (bookedByRoom.get(r.id) || 0), 0).toFixed(1)
+    );
+    const availableHours = Number(
+      bRooms
+        .reduce((sum, r) => sum + Math.max(0, grossAvailableHours - (maintByRoom.get(r.id) || 0)), 0)
+        .toFixed(1)
+    );
+    const occupancyRate =
+      availableHours > 0 ? Math.min(100, Number(((bookedHours / availableHours) * 100).toFixed(1))) : 0;
+    return {
+      buildingId: b.id,
+      code: b.code,
+      name: b.name,
+      nameEn: b.nameEn,
+      nameAr: b.nameAr,
+      facultyCode: b.faculty.code,
+      totalRooms: bRooms.length,
+      bookedHours,
+      availableHours,
+      occupancyRate,
+    };
+  });
+
+  // 4-month usage trend (strictly aggregate counts + hours)
+  const trendMonths: Array<{ month: string; confirmedCount: number; hours: number }> = [];
+  for (let offset = -3; offset <= 0; offset++) {
+    const dt = new Date(Date.UTC(year, mon - 1 + offset, 1));
+    const ym = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}`;
+    const mStart = new Date(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth(), 1, 0, 0, 0) - 3600 * 1000);
+    const mEnd = new Date(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth() + 1, 1, 0, 0, 0) - 3600 * 1000);
+    let confirmedCount = 0;
+    let hours = 0;
+    for (const r of trendReservations) {
+      const h = overlapHours(r.startTime, r.endTime, mStart, mEnd);
+      if (h > 0) {
+        confirmedCount += 1;
+        hours += h;
+      }
+    }
+    trendMonths.push({ month: ym, confirmedCount, hours: Number(hours.toFixed(1)) });
+  }
+
+  const totalBooked = byFaculty.reduce((s, f) => s + f.bookedHours, 0);
+  const totalAvail = byFaculty.reduce((s, f) => s + f.availableHours, 0);
+  const allocatedRooms = rooms.filter((r) => r.responsibleUnitId !== null).length;
+
+  void roomFacultyMap;
+  void roomBuildingMap;
+
+  return {
+    month,
+    totalFaculties: faculties.length,
+    totalBuildings: buildings.length,
+    totalRooms: rooms.length,
+    allocatedRooms,
+    unallocatedRooms: rooms.length - allocatedRooms,
+    averageOccupancyRate:
+      totalAvail > 0 ? Math.min(100, Number(((totalBooked / totalAvail) * 100).toFixed(1))) : 0,
+    byFaculty,
+    byBuilding,
+    usageBreakdown: Array.from(usageMap.entries()).map(([usageType, v]) => ({
+      usageType,
+      bookingsCount: v.bookingsCount,
+      hours: Number(v.hours.toFixed(1)),
+    })),
+    monthlyTrend: trendMonths,
+    maintenanceCounts,
   };
 }
 
@@ -278,7 +526,7 @@ export async function generateOccupancyPdf(
     const fmt = (str: string) => (locale === "ar" ? shapeArabicForPdf(str) : str);
     const align: "right" | "left" = locale === "ar" ? "right" : "left";
 
-    doc.fillColor("#0F172A").fontSize(18).text(fmt(`Patrex — ${t(locale, "rep.title")}`), { align });
+    doc.fillColor("#0F172A").fontSize(18).text(fmt(`UBMA Patrex — ${t(locale, "rep.title")}`), { align });
     doc.moveDown(0.3);
     doc.fillColor("#475569").fontSize(10).text(fmt(`${t(locale, "rep.month")}: ${report.month}`), { align });
     doc.text(fmt(`${t(locale, "rep.formulaTitle")}: ${report.formulaNote[locale]}`), { align });

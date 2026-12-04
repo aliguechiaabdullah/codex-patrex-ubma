@@ -10,21 +10,34 @@ export async function GET(req: NextRequest) {
   const user = await getSessionUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
+  if (user.role === "RECTORATE") {
+    return NextResponse.json(
+      { error: "Forbidden: Rectorate cannot access individual bookings or requester identities" },
+      { status: 403 }
+    );
+  }
+
   const scope = req.nextUrl.searchParams.get("scope") || "mine";
 
   const include = {
     room: {
       include: {
+        faculty: { select: { id: true, code: true, name: true, nameEn: true, nameAr: true } },
         building: { select: { id: true, code: true, name: true, nameEn: true, nameAr: true } },
         responsibleUnit: { select: { id: true, code: true, name: true, nameEn: true, nameAr: true } },
       },
     },
     requester: { select: { id: true, fullName: true, email: true, role: true, unitId: true } },
     decidedBy: { select: { id: true, fullName: true, role: true } },
-    affectedByMaintenance: { select: { id: true, ticketNumber: true, scheduledStart: true, scheduledEnd: true, status: true } },
+    affectedByMaintenance: {
+      select: { id: true, ticketNumber: true, scheduledStart: true, scheduledEnd: true, status: true },
+    },
   };
 
   if (scope === "mine") {
+    if (user.role === "FACULTY" || user.role === "ATS_STAFF") {
+      return NextResponse.json({ reservations: [] });
+    }
     const reservations = await prisma.reservation.findMany({
       where: { requesterId: user.id },
       include,
@@ -35,8 +48,18 @@ export async function GET(req: NextRequest) {
   }
 
   if (scope === "approvals") {
+    if (user.role !== "DEPT_HEAD") {
+      return NextResponse.json(
+        { error: "Forbidden: only department heads can review pending room requests" },
+        { status: 403 }
+      );
+    }
     const requested = await prisma.reservation.findMany({
-      where: { status: "REQUESTED", arbitrationRequired: false },
+      where: {
+        status: "REQUESTED",
+        arbitrationRequired: false,
+        room: { responsibleUnitId: user.unitId || "__none__" },
+      },
       include,
       orderBy: { startTime: "asc" },
     });
@@ -45,15 +68,27 @@ export async function GET(req: NextRequest) {
   }
 
   if (scope === "arbitration") {
+    if (user.role !== "DEPT_HEAD") {
+      return NextResponse.json(
+        { error: "Forbidden: only the assigned department head can arbitrate room priority conflicts" },
+        { status: 403 }
+      );
+    }
     const pendingArb = await prisma.reservation.findMany({
-      where: { arbitrationRequired: true, arbitrationStatus: "PENDING" },
+      where: {
+        arbitrationRequired: true,
+        arbitrationStatus: "PENDING",
+        room: { responsibleUnitId: user.unitId || "__none__" },
+      },
       include,
       orderBy: { createdAt: "desc" },
     });
     const scoped = pendingArb.filter((r) =>
       canArbitrateReservation(user, r.arbitrationScope, r.room)
     );
-    const targetIds = scoped.map((r) => r.arbitrationTargetId).filter((id): id is string => Boolean(id));
+    const targetIds = scoped
+      .map((r) => r.arbitrationTargetId)
+      .filter((id): id is string => Boolean(id));
     const targets = targetIds.length
       ? await prisma.reservation.findMany({
           where: { id: { in: targetIds } },
@@ -71,12 +106,34 @@ export async function GET(req: NextRequest) {
     });
   }
 
-  // Default / all (for staff)
+  // Faculty read-only overview or scoped listings
+  if (user.role === "FACULTY") {
+    const reservations = await prisma.reservation.findMany({
+      where: { room: { facultyId: user.facultyId || "__none__" } },
+      include,
+      orderBy: { startTime: "desc" },
+      take: 150,
+    });
+    return NextResponse.json({ reservations });
+  }
+
+  if (user.role === "DEPT_HEAD" || user.role === "LAB_DIRECTOR") {
+    const reservations = await prisma.reservation.findMany({
+      where: {
+        OR: [
+          { room: { responsibleUnitId: user.unitId || "__none__" } },
+          { requesterId: user.id },
+        ],
+      },
+      include,
+      orderBy: { startTime: "desc" },
+      take: 150,
+    });
+    return NextResponse.json({ reservations });
+  }
+
   const reservations = await prisma.reservation.findMany({
-    where:
-      user.role === "STUDENT" || user.role === "TEACHER"
-        ? { requesterId: user.id }
-        : {},
+    where: { requesterId: user.id },
     include,
     orderBy: { startTime: "desc" },
     take: 150,

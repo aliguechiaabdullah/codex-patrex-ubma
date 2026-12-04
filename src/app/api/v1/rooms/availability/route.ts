@@ -38,7 +38,10 @@ export async function GET(req: NextRequest) {
       ...(codes.length > 0 ? { code: { in: codes } } : {}),
       ...(ids.length > 0 ? { id: { in: ids } } : {}),
     },
-    include: { building: { select: { code: true, name: true } } },
+    include: {
+      building: { select: { code: true, name: true } },
+      responsibleUnit: { select: { code: true, name: true } },
+    },
     orderBy: { code: "asc" },
   });
 
@@ -87,6 +90,8 @@ export async function GET(req: NextRequest) {
         roomCode: room.code,
         roomName: room.name,
         buildingCode: room.building.code,
+        allocatedUnitCode: room.responsibleUnit?.code ?? null,
+        requestable: Boolean(room.responsibleUnitId),
         status: "MAINTENANCE" as const,
         capacity: room.maxCapacity,
         facilities: room.facilities,
@@ -107,6 +112,8 @@ export async function GET(req: NextRequest) {
         roomCode: room.code,
         roomName: room.name,
         buildingCode: room.building.code,
+        allocatedUnitCode: room.responsibleUnit?.code ?? null,
+        requestable: Boolean(room.responsibleUnitId),
         status: "BOOKED" as const,
         capacity: room.maxCapacity,
         facilities: room.facilities,
@@ -124,7 +131,14 @@ export async function GET(req: NextRequest) {
       roomCode: room.code,
       roomName: room.name,
       buildingCode: room.building.code,
-      status: room.status === "INACTIVE" ? ("MAINTENANCE" as const) : ("AVAILABLE" as const),
+      allocatedUnitCode: room.responsibleUnit?.code ?? null,
+      requestable: Boolean(room.responsibleUnitId),
+      status:
+        room.status === "INACTIVE"
+          ? ("MAINTENANCE" as const)
+          : !room.responsibleUnitId
+            ? ("UNALLOCATED" as const)
+            : ("AVAILABLE" as const),
       capacity: room.maxCapacity,
       facilities: room.facilities,
       details: null,

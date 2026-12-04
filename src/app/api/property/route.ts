@@ -8,10 +8,13 @@ export async function GET() {
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   if (!canViewProperty(user)) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
+  const facultyFilter = user.facultyId ? { id: user.facultyId } : { id: "__none__" };
+
   const [universities, plans, conditionReports] = await Promise.all([
     prisma.university.findMany({
       include: {
         faculties: {
+          where: facultyFilter,
           include: {
             buildings: {
               orderBy: { code: "asc" },
@@ -27,7 +30,9 @@ export async function GET() {
                         rooms: {
                           orderBy: { code: "asc" },
                           include: {
-                            responsibleUnit: { select: { id: true, code: true, name: true, nameEn: true, nameAr: true } },
+                            responsibleUnit: {
+                              select: { id: true, code: true, name: true, nameEn: true, nameAr: true },
+                            },
                             plans: true,
                           },
                         },
@@ -42,6 +47,12 @@ export async function GET() {
       },
     }),
     prisma.propertyPlan.findMany({
+      where: {
+        OR: [
+          { building: { facultyId: user.facultyId || "__none__" } },
+          { room: { facultyId: user.facultyId || "__none__" } },
+        ],
+      },
       include: {
         building: { select: { code: true, name: true } },
         room: { select: { code: true, name: true } },
@@ -49,6 +60,7 @@ export async function GET() {
       orderBy: { createdAt: "desc" },
     }),
     prisma.conditionReport.findMany({
+      where: { facultyId: user.facultyId || "__none__" },
       include: {
         faculty: { select: { name: true, code: true } },
         findings: {
