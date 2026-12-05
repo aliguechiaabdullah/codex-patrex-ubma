@@ -18,6 +18,16 @@ async function main() {
     console.log("[patrex] Empty database detected — running initial seed...");
     await runSeed();
   } else {
+    await prisma.user.updateMany({
+      where: {
+        email: "faculty@patrex.local",
+        fullName: "Dr. Samira Khelifi (Doyen/SG FAC-TEC N2)",
+      },
+      data: {
+        fullName: "Pr. Samir Benmoussa (Doyen/SG FAC-TEC N2)",
+        fullNameAr: "أ. سمير بن موسى (عميد كلية التكنولوجيا)",
+      },
+    });
     console.log(`[patrex] Database already has ${userCount} user(s); skipping seed.`);
   }
 }
