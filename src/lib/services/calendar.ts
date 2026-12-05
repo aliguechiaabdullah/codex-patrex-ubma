@@ -1,7 +1,9 @@
-import { AcademicCalendarType, OwnerScope } from "@prisma/client";
+import { AcademicCalendarType, OwnerScope, SemesterStatus } from "@prisma/client";
 import { prisma } from "../prisma";
 import { canGrantCalendarDerogation, type SessionUser } from "../permissions";
 import { emitPatrexEvent } from "../events";
+import { getCampusNow } from "../clock";
+import { getTimetableGridConfig } from "./timetable-slots";
 
 export const CAMPUS_TIMEZONE = "Africa/Algiers";
 
@@ -417,6 +419,7 @@ export async function getPublicOccupancyCalendar(params: {
   buildingId?: string;
   roomId?: string;
   ownerScope?: OwnerScope;
+  semesterId?: string;
 }) {
   const roomWhere = {
     status: { not: "INACTIVE" as const },
@@ -426,94 +429,157 @@ export async function getPublicOccupancyCalendar(params: {
     ...(params.ownerScope ? { ownerScope: params.ownerScope } : {}),
   };
 
-  const rooms = await prisma.room.findMany({
-    where: roomWhere,
-    select: {
-      id: true,
-      code: true,
-      name: true,
-      nameEn: true,
-      nameAr: true,
-      type: true,
-      ownerScope: true,
-      facultyId: true,
-      faculty: { select: { id: true, code: true, name: true, nameEn: true, nameAr: true } },
-      building: { select: { id: true, code: true, name: true, nameEn: true, nameAr: true } },
-      normalCapacity: true,
-      examCapacity: true,
-      wheelchairAccess: true,
-      status: true,
-    },
-    orderBy: [{ code: "asc" }],
-  });
+  const fromStr = getAlgiersDateParts(params.from).dateStr;
+  const toStr = getAlgiersDateParts(params.to).dateStr;
 
-  const roomIds = rooms.map((r) => r.id);
-
-  const [bookings, maintenanceBlocks, holidays] = await Promise.all([
-    roomIds.length > 0
-      ? prisma.reservation.findMany({
-          where: {
-            roomId: { in: roomIds },
-            status: "CONFIRMED",
-            startTime: { lt: params.to },
-            endTime: { gt: params.from },
-          },
-          select: {
-            id: true,
-            roomId: true,
-            startTime: true,
-            endTime: true,
-            usageType: true,
-            isEmd: true,
-            sourceSystem: true,
-            usageStatus: true,
-          },
-          orderBy: { startTime: "asc" },
-        })
-      : Promise.resolve([]),
-    roomIds.length > 0
-      ? prisma.maintenanceTicket.findMany({
-          where: {
-            roomId: { in: roomIds },
-            isBlocking: true,
-            status: { in: ["SCHEDULED", "IN_PROGRESS", "ACCEPTED"] },
-            scheduledStart: { lt: params.to },
-            scheduledEnd: { gt: params.from },
-          },
-          select: {
-            id: true,
-            roomId: true,
-            scheduledStart: true,
-            scheduledEnd: true,
-            urgency: true,
-            status: true,
-          },
-        })
-      : Promise.resolve([]),
-    prisma.academicCalendarEntry.findMany({
-      where: {
-        startDate: { lte: getAlgiersDateParts(params.to).dateStr },
-        endDate: { gte: getAlgiersDateParts(params.from).dateStr },
-      },
+  const [rooms, timetableGrid, allSemesters, sysSettings] = await Promise.all([
+    prisma.room.findMany({
+      where: roomWhere,
       select: {
         id: true,
-        title: true,
-        titleEn: true,
-        titleAr: true,
+        code: true,
+        name: true,
+        nameEn: true,
+        nameAr: true,
         type: true,
-        startDate: true,
-        endDate: true,
+        ownerScope: true,
         facultyId: true,
+        buildingId: true,
+        faculty: { select: { id: true, code: true, name: true, nameEn: true, nameAr: true } },
+        building: { select: { id: true, code: true, name: true, nameEn: true, nameAr: true } },
+        normalCapacity: true,
+        examCapacity: true,
+        wheelchairAccess: true,
+        status: true,
       },
-      orderBy: { startDate: "asc" },
+      orderBy: [{ code: "asc" }],
     }),
+    getTimetableGridConfig(),
+    prisma.academicSemester.findMany({
+      where: { status: { in: [SemesterStatus.PUBLISHED, SemesterStatus.ARCHIVED] } },
+      orderBy: [{ startDate: "desc" }],
+    }),
+    prisma.systemSettings.findUnique({ where: { id: 1 } }),
   ]);
+
+  const nowStr = getAlgiersDateParts(await getCampusNow()).dateStr;
+  const semesters = allSemesters.map((s) => ({
+    id: s.id,
+    code: s.code,
+    name: s.name,
+    nameEn: s.nameEn,
+    nameAr: s.nameAr,
+    startDate: getAlgiersDateParts(s.startDate).dateStr,
+    endDate: getAlgiersDateParts(s.endDate).dateStr,
+    status: s.status,
+  }));
+  const activeSemester =
+    (params.semesterId ? semesters.find((s) => s.id === params.semesterId) : undefined) ??
+    semesters.find(
+      (s) => s.status === "PUBLISHED" && s.startDate <= nowStr && s.endDate >= nowStr
+    ) ??
+    semesters.find((s) => s.status === "PUBLISHED") ??
+    semesters[0] ??
+    null;
+
+  const roomIds = rooms.map((r) => r.id);
+  const buildingIds = [...new Set(rooms.map((r) => r.buildingId))];
+
+  const [bookings, maintenanceBlocks, holidays, buildingSchedules, scheduleExceptions, derogations] =
+    await Promise.all([
+      roomIds.length > 0
+        ? prisma.reservation.findMany({
+            where: {
+              roomId: { in: roomIds },
+              status: "CONFIRMED",
+              startTime: { lt: params.to },
+              endTime: { gt: params.from },
+            },
+            select: {
+              id: true,
+              roomId: true,
+              startTime: true,
+              endTime: true,
+              usageType: true,
+              isEmd: true,
+              sourceSystem: true,
+              usageStatus: true,
+            },
+            orderBy: { startTime: "asc" },
+          })
+        : Promise.resolve([]),
+      roomIds.length > 0
+        ? prisma.maintenanceTicket.findMany({
+            where: {
+              roomId: { in: roomIds },
+              isBlocking: true,
+              status: { in: ["SCHEDULED", "IN_PROGRESS", "ACCEPTED"] },
+              scheduledStart: { lt: params.to },
+              scheduledEnd: { gt: params.from },
+            },
+            select: {
+              id: true,
+              roomId: true,
+              scheduledStart: true,
+              scheduledEnd: true,
+              urgency: true,
+              status: true,
+            },
+          })
+        : Promise.resolve([]),
+      prisma.academicCalendarEntry.findMany({
+        where: {
+          startDate: { lte: toStr },
+          endDate: { gte: fromStr },
+        },
+        select: {
+          id: true,
+          title: true,
+          titleEn: true,
+          titleAr: true,
+          type: true,
+          startDate: true,
+          endDate: true,
+          facultyId: true,
+        },
+        orderBy: { startDate: "asc" },
+      }),
+      buildingIds.length > 0
+        ? prisma.buildingOpeningSchedule.findMany({
+            where: { buildingId: { in: buildingIds } },
+          })
+        : Promise.resolve([]),
+      prisma.roomScheduleException.findMany({
+        where: { date: { gte: fromStr, lte: toStr } },
+      }),
+      prisma.calendarDerogation.findMany({
+        where: { date: { gte: fromStr, lte: toStr } },
+      }),
+    ]);
+
+  // Filter academic timetable sessions (REGULAR_CLASS) strictly within activeSemester dates
+  const semesterFilteredBookings = bookings.filter((b) => {
+    if (b.usageType !== "REGULAR_CLASS" || !activeSemester) return true;
+    const dk = getAlgiersDateParts(b.startTime).dateStr;
+    return dk >= activeSemester.startDate && dk <= activeSemester.endDate;
+  });
 
   return {
     timezone: CAMPUS_TIMEZONE,
     anonymous: true,
+    timetableSlots: timetableGrid.slots,
+    semesters,
+    activeSemester,
+    openingDefaults: {
+      openingHour: sysSettings?.openingHour ?? "07:30",
+      closingHour: sysSettings?.closingHour ?? "18:30",
+      closedDays: sysSettings?.closedDays ?? [5, 6],
+    },
+    buildingSchedules,
+    scheduleExceptions,
+    derogations,
     rooms,
-    events: bookings.map((b) => ({
+    events: semesterFilteredBookings.map((b) => ({
       id: b.id,
       kind: "OCCUPIED_SLOT" as const,
       roomId: b.roomId,

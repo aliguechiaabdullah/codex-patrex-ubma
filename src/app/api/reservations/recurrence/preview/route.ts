@@ -9,6 +9,7 @@ const schema = z.object({
   endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   startTimeStr: z.string().regex(/^\d{2}:\d{2}$/),
   endTimeStr: z.string().regex(/^\d{2}:\d{2}$/),
+  usageType: z.enum(["REGULAR_CLASS", "EXAM", "DEFENSE", "EVENT", "MEETING", "FREE_USE", "EXTERNAL_RENTAL"]).optional(),
 });
 
 export async function POST(req: NextRequest) {
@@ -23,7 +24,7 @@ export async function POST(req: NextRequest) {
 
   const result = await previewWeeklyRecurrence(parsed.data);
   if (!result.ok) {
-    return NextResponse.json({ error: result.error }, { status: 400 });
+    return NextResponse.json({ error: result.error, ruleId: result.ruleId }, { status: 400 });
   }
   return NextResponse.json({ occurrences: result.occurrences });
 }

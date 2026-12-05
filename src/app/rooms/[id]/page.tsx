@@ -7,7 +7,7 @@ export default async function RoomDetailPage({ params }: { params: Promise<{ id:
   const { id } = await params;
   return (
     <AuthenticatedPage user={user}>
-      {user.role === "RECTORATE" ? <AccessDeniedCard /> : <RoomDetailClient roomId={id} user={user} />}
+      {user.role === "STUDENT" ? <AccessDeniedCard /> : <RoomDetailClient roomId={id} user={user} />}
     </AuthenticatedPage>
   );
 }

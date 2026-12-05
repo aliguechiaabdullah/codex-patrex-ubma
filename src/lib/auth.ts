@@ -5,7 +5,14 @@ import { prisma } from "./prisma";
 import type { SessionUser } from "./permissions";
 
 export const SESSION_COOKIE_NAME = "patrex_session";
+export const DEV_SESSION_COOKIE_NAME = "patrex_dev_session";
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
+
+export function getDevSessionTtlSeconds(): number {
+  const mins = Number(process.env.DEV_CONSOLE_SESSION_TTL_MINUTES || 20);
+  const clamped = Number.isFinite(mins) && mins >= 5 && mins <= 60 ? mins : 20;
+  return Math.floor(clamped * 60);
+}
 
 function getSessionSecret(): string {
   return process.env.SESSION_SECRET || "patrex-dev-fallback-secret-do-not-use-in-prod";
@@ -109,5 +116,111 @@ export async function setSessionCookie(userId: string) {
 
 export async function clearSessionCookie() {
   const cookieStore = await cookies();
+  cookieStore.delete(SESSION_COOKIE_NAME);
+  cookieStore.delete(DEV_SESSION_COOKIE_NAME);
+}
+
+interface DevTokenPayload {
+  uid: string;
+  role: "DEVELOPER";
+  csrf: string;
+  exp: number;
+}
+
+export function signDevConsoleToken(userId: string): { token: string; csrf: string; maxAge: number } {
+  const maxAge = getDevSessionTtlSeconds();
+  const csrf = crypto.randomBytes(24).toString("base64url");
+  const payload: DevTokenPayload = {
+    uid: userId,
+    role: "DEVELOPER",
+    csrf,
+    exp: Math.floor(Date.now() / 1000) + maxAge,
+  };
+  const encoded = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  const sig = crypto
+    .createHmac("sha256", `${getSessionSecret()}:dev-console`)
+    .update(encoded)
+    .digest("base64url");
+  return { token: `${encoded}.${sig}`, csrf, maxAge };
+}
+
+export function verifyDevConsoleToken(token: string): DevTokenPayload | null {
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  const expected = crypto
+    .createHmac("sha256", `${getSessionSecret()}:dev-console`)
+    .update(encoded)
+    .digest("base64url");
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expected);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as DevTokenPayload;
+    if (
+      !parsed.uid ||
+      parsed.role !== "DEVELOPER" ||
+      !parsed.csrf ||
+      parsed.exp < Math.floor(Date.now() / 1000)
+    ) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function applyDevSessionCookiesToResponse(
+  res: { cookies: { set: (name: string, val: string, opts: Record<string, unknown>) => unknown } },
+  userId: string
+): { csrf: string; maxAge: number } {
+  const { token, csrf, maxAge } = signDevConsoleToken(userId);
+  const sessionToken = signSessionToken(userId);
+  const opts = {
+    httpOnly: true,
+    sameSite: "strict" as const,
+    secure: process.env.NODE_ENV === "production",
+    path: "/",
+    maxAge,
+  };
+  res.cookies.set(SESSION_COOKIE_NAME, sessionToken, opts);
+  res.cookies.set(DEV_SESSION_COOKIE_NAME, token, opts);
+  return { csrf, maxAge };
+}
+
+export function clearDevSessionCookiesOnResponse(res: {
+  cookies: { delete: (name: string) => unknown };
+}) {
+  res.cookies.delete(DEV_SESSION_COOKIE_NAME);
+  res.cookies.delete(SESSION_COOKIE_NAME);
+}
+
+export async function setDevConsoleSessionCookies(userId: string) {
+  const cookieStore = await cookies();
+  const { token, csrf, maxAge } = signDevConsoleToken(userId);
+  const sessionToken = signSessionToken(userId);
+  cookieStore.set(SESSION_COOKIE_NAME, sessionToken, {
+    httpOnly: true,
+    sameSite: "strict",
+    secure: process.env.NODE_ENV === "production",
+    path: "/",
+    maxAge,
+  });
+  cookieStore.set(DEV_SESSION_COOKIE_NAME, token, {
+    httpOnly: true,
+    sameSite: "strict",
+    secure: process.env.NODE_ENV === "production",
+    path: "/",
+    maxAge,
+  });
+  return { csrf, maxAge };
+}
+
+export async function clearDevConsoleSessionCookies() {
+  const cookieStore = await cookies();
+  cookieStore.delete(DEV_SESSION_COOKIE_NAME);
   cookieStore.delete(SESSION_COOKIE_NAME);
 }

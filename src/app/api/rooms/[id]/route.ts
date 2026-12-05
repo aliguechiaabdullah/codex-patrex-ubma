@@ -81,24 +81,39 @@ export async function GET(
 
   if (!room) return NextResponse.json({ error: "Room not found" }, { status: 404 });
 
-  if (
-    user.role === "RECTORATE" &&
-    room.ownerScope !== "RECTORATE"
-  ) {
-    // Rectorate sees structural asset details without private pending requester identity details
-  } else if (
-    (user.role === "FACULTY" || user.role === "FACULTY_ROOM_MANAGER") &&
-    room.ownerScope !== "RECTORATE" &&
-    room.facultyId !== user.facultyId
-  ) {
+  if (user.role === "STUDENT") {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  } else if (user.role === "RECTORATE") {
+    if (room.ownerScope !== "RECTORATE") {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+  } else if (user.role === "FACULTY" || user.role === "FACULTY_ROOM_MANAGER") {
+    if (room.ownerScope === "RECTORATE" || room.facultyId !== user.facultyId) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
   } else if (
-    (user.role === "MAINTENANCE_MANAGER" ||
-      user.role === "MAINTENANCE_AGENT" ||
-      user.role === "ATS_STAFF") &&
-    !isWithinMaintenanceScope(user, room)
+    user.role === "MAINTENANCE_MANAGER" ||
+    user.role === "MAINTENANCE_AGENT" ||
+    user.role === "ATS_STAFF"
   ) {
-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    if (!isWithinMaintenanceScope(user, room)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+  } else if (user.role === "DEPT_HEAD" || user.role === "LAB_DIRECTOR") {
+    const hasPublishedShared = room.semesterAllocations.some(
+      (a) =>
+        a.status === "PUBLISHED" &&
+        a.semester.status !== "DRAFT" &&
+        ((!a.isShared && a.assignedUnitId === user.unitId) ||
+          (a.isShared && a.sharedSlots.some((s) => s.unitId === user.unitId)))
+    );
+    if (room.responsibleUnitId !== user.unitId && !hasPublishedShared) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+  } else if (user.role === "TEACHER") {
+    if (room.status === "INACTIVE") {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
   }
 
   const visibleReservations = room.reservations
@@ -137,9 +152,22 @@ export async function GET(
 
   const canBook = canRequestUsageType(user, "REGULAR_CLASS", room).allowed;
 
+  const filteredSemesterAllocations = canManageRoomRegister(user, room)
+    ? room.semesterAllocations
+    : room.semesterAllocations
+        .filter((a) => a.status === "PUBLISHED" && a.semester.status !== "DRAFT")
+        .map((a) => ({
+          ...a,
+          sharedSlots:
+            user.role === "DEPT_HEAD" || user.role === "LAB_DIRECTOR"
+              ? a.sharedSlots.filter((s) => s.unitId === user.unitId)
+              : a.sharedSlots,
+        }));
+
   return NextResponse.json({
     room: {
       ...room,
+      semesterAllocations: filteredSemesterAllocations,
       reservations: visibleReservations,
       maintenanceTickets,
       canViewCosts: showCosts,

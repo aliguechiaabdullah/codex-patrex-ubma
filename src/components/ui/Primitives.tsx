@@ -92,11 +92,16 @@ export function ButtonLink({
 export function SurfaceCard({
   className = "",
   children,
-}: {
+  ...props
+}: React.HTMLAttributes<HTMLDivElement> & {
   className?: string;
   children: React.ReactNode;
 }) {
-  return <div className={`surface-card rounded-xl ${className}`}>{children}</div>;
+  return (
+    <div className={`surface-card rounded-xl ${className}`} {...props}>
+      {children}
+    </div>
+  );
 }
 
 export function PageHeader({

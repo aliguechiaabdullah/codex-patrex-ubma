@@ -22,7 +22,11 @@ export interface RoomScopeTarget {
 }
 
 export function isStaffRole(role: UserRole): boolean {
-  return role !== "STUDENT";
+  return role !== "STUDENT" && role !== "DEVELOPER";
+}
+
+export function isDeveloperRole(role: UserRole): boolean {
+  return role === "DEVELOPER";
 }
 
 export function isMaintenanceRole(role: UserRole): boolean {
@@ -193,6 +197,14 @@ export function canRequestUsageType(
       allowed: false,
       code: "STUDENT_CANNOT_BOOK",
       reasonKey: "errors.studentCannotBook",
+    };
+  }
+
+  if (user.role === "DEVELOPER") {
+    return {
+      allowed: false,
+      code: "ROLE_CANNOT_BOOK",
+      reasonKey: "errors.roleCannotBook",
     };
   }
 
@@ -475,3 +487,64 @@ export function isWithinRoomScope(user: SessionUser, room: RoomScopeTarget): boo
 export function isWithinAtsScope(user: SessionUser, room: RoomScopeTarget): boolean {
   return isWithinMaintenanceScope(user, room);
 }
+
+/**
+ * Hierarchical Rooms Navigation permissions (Rooms -> Departments -> Building -> Rooms).
+ * Applied identically across RSC pages, direct URLs, server services, and API routes.
+ */
+export function canBrowseDepartmentRooms(
+  user: SessionUser,
+  department: { id: string; facultyId: string; type: UnitType }
+): boolean {
+  if (user.role === "STUDENT" || user.role === "RECTORATE") return false;
+  if (isMaintenanceRole(user.role) || isUnresolvedLegacyAts(user.role)) {
+    if (user.unitType === "RECTORATE") return false;
+    return (
+      department.type === "DEPARTMENT" &&
+      user.facultyId !== null &&
+      user.facultyId === department.facultyId
+    );
+  }
+  if (user.role === "DEPT_HEAD" || user.role === "LAB_DIRECTOR") {
+    return user.unitId !== null && user.unitId === department.id;
+  }
+  if (user.role === "FACULTY" || user.role === "FACULTY_ROOM_MANAGER") {
+    return (
+      department.type === "DEPARTMENT" &&
+      user.facultyId !== null &&
+      user.facultyId === department.facultyId
+    );
+  }
+  // TEACHER can browse requestable department rooms across university
+  return department.type === "DEPARTMENT";
+}
+
+export function canViewUnassignedRoomsNav(user: SessionUser): boolean {
+  if (user.role === "STUDENT" || user.role === "RECTORATE") return false;
+  if (user.role === "DEPT_HEAD" || user.role === "LAB_DIRECTOR") return false;
+  if (isMaintenanceRole(user.role) || isUnresolvedLegacyAts(user.role)) {
+    return user.unitType !== "RECTORATE" && user.facultyId !== null;
+  }
+  if (user.role === "FACULTY" || user.role === "FACULTY_ROOM_MANAGER") {
+    return user.facultyId !== null;
+  }
+  // TEACHER can request unassigned faculty rooms (subject to room/slot availability)
+  return user.role === "TEACHER";
+}
+
+export function canViewCentralRoomsNav(user: SessionUser): boolean {
+  if (user.role === "RECTORATE" || user.role === "TEACHER") return true;
+  if (isMaintenanceRole(user.role) || isUnresolvedLegacyAts(user.role)) {
+    return user.unitType === "RECTORATE";
+  }
+  return false;
+}
+
+export function canBookInRoomsNav(user: SessionUser): boolean {
+  return (
+    user.role !== "STUDENT" &&
+    !isMaintenanceRole(user.role) &&
+    !isUnresolvedLegacyAts(user.role)
+  );
+}
+

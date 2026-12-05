@@ -6,6 +6,7 @@ import { prisma } from "../prisma";
 import type { SessionUser } from "../permissions";
 import type { Locale } from "../i18n/types";
 import { addDaysToDateStr, getAlgiersDateParts, parseAlgiersDateTime } from "./calendar";
+import { formatDateDDMMYYYY } from "../timetable-slots";
 import { computeCampusAnalyticsDashboard } from "./reports";
 
 function csvCell(val: string | number | boolean | null | undefined): string {
@@ -210,7 +211,7 @@ export async function exportD02WeeklyPlanPdf(params: {
   return buildPatrexPdfBuffer(
     params.locale,
     `D-02 Planning Hebdomadaire — ${room.code}`,
-    `Semaine du ${params.weekStart} au ${weekEnd} (Africa/Algiers) | Taux réservé: ${roomMetric?.occupancyRate ?? "N/A"}%`,
+    `Semaine du ${formatDateDDMMYYYY(params.weekStart)} au ${formatDateDDMMYYYY(weekEnd)} (Africa/Algiers) | Taux réservé: ${roomMetric?.occupancyRate ?? "N/A"}%`,
     (doc, align) => {
       doc.fillColor("#111827").fontSize(11).text("Synthèse hebdomadaire", { align });
       doc.fontSize(9.5).fillColor("#374151");
@@ -229,7 +230,7 @@ export async function exportD02WeeklyPlanPdf(params: {
           const sp = getAlgiersDateParts(b.startTime);
           const ep = getAlgiersDateParts(b.endTime);
           doc.text(
-            `${sp.dateStr} ${sp.timeStr}-${ep.timeStr} | ${b.referenceCode} [${b.status}/${b.usageStatus}] ${b.usageType} — ${b.purpose} (${b.requester.fullName})`,
+            `${formatDateDDMMYYYY(sp.dateStr)} ${sp.timeStr}-${ep.timeStr} | ${b.referenceCode} [${b.status}/${b.usageStatus}] ${b.usageType} — ${b.purpose} (${b.requester.fullName})`,
             { align }
           );
         }
@@ -245,7 +246,7 @@ export async function exportD02WeeklyPlanPdf(params: {
           const sp = m.scheduledStart ? getAlgiersDateParts(m.scheduledStart) : null;
           const ep = m.scheduledEnd ? getAlgiersDateParts(m.scheduledEnd) : null;
           doc.text(
-            `${sp ? `${sp.dateStr} ${sp.timeStr}-${ep?.timeStr ?? ""}` : "Non planifié"} | ${m.ticketNumber} [${m.isBlocking ? "BLOQUANT" : "NON BLOQUANT"}] ${m.description.slice(0, 75)}`,
+            `${sp ? `${formatDateDDMMYYYY(sp.dateStr)} ${sp.timeStr}-${ep?.timeStr ?? ""}` : "Non planifié"} | ${m.ticketNumber} [${m.isBlocking ? "BLOQUANT" : "NON BLOQUANT"}] ${m.description.slice(0, 75)}`,
             { align }
           );
         }

@@ -13,6 +13,13 @@ import {
   selectCls,
   SurfaceCard,
 } from "./ui/Primitives";
+import {
+  DEFAULT_TIMETABLE_SLOTS,
+  formatDateDDMMYYYY,
+  getBreakSlots,
+  getTeachingSlots,
+  type TimetableGridSlot,
+} from "@/lib/timetable-slots";
 
 interface Occurrence {
   date: string;
@@ -41,8 +48,10 @@ export function RecurrenceClient() {
     d.setDate(d.getDate() + 28);
     return d.toISOString().slice(0, 10);
   });
-  const [startTimeStr, setStartTimeStr] = useState("09:00");
-  const [endTimeStr, setEndTimeStr] = useState("11:00");
+  const [startTimeStr, setStartTimeStr] = useState("08:00");
+  const [endTimeStr, setEndTimeStr] = useState("09:30");
+  const [timetableSlots, setTimetableSlots] =
+    useState<TimetableGridSlot[]>(DEFAULT_TIMETABLE_SLOTS);
   const [usageType, setUsageType] = useState("REGULAR_CLASS");
   const [purpose, setPurpose] = useState("Cours Hebdomadaire S1");
   const [headcount, setHeadcount] = useState(30);
@@ -62,6 +71,14 @@ export function RecurrenceClient() {
         setRooms(list);
         if (list.length > 0) setRoomId(list[0].id);
       });
+    fetch("/api/timetable-slots")
+      .then((r) => r.json())
+      .then((d) => {
+        if (Array.isArray(d.slots) && d.slots.length > 0) {
+          setTimetableSlots(d.slots);
+        }
+      })
+      .catch(() => {});
   }, []);
 
   async function preview() {
@@ -70,7 +87,7 @@ export function RecurrenceClient() {
     const res = await fetch("/api/reservations/recurrence/preview", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ roomId, startDate, endDate, startTimeStr, endTimeStr }),
+      body: JSON.stringify({ roomId, startDate, endDate, startTimeStr, endTimeStr, usageType }),
     });
     const data = await res.json();
     if (!res.ok) {
@@ -173,24 +190,52 @@ export function RecurrenceClient() {
               className={compactInputCls}
             />
           </div>
-          <div>
-            <label className={labelCls}>{t("common.startTime")}</label>
-            <input
-              type="time"
-              value={startTimeStr}
-              onChange={(e) => setStartTimeStr(e.target.value)}
-              className={compactInputCls}
-            />
-          </div>
-          <div>
-            <label className={labelCls}>{t("common.endTime")}</label>
-            <input
-              type="time"
-              value={endTimeStr}
-              onChange={(e) => setEndTimeStr(e.target.value)}
-              className={compactInputCls}
-            />
-          </div>
+          {usageType === "REGULAR_CLASS" ? (
+            <div className="col-span-2">
+              <label className={labelCls}>{t("cal.timeSlot")}</label>
+              <select
+                value={`${startTimeStr}-${endTimeStr}`}
+                onChange={(e) => {
+                  const [st, et] = e.target.value.split("-");
+                  setStartTimeStr(st);
+                  setEndTimeStr(et);
+                }}
+                className={selectCls}
+              >
+                {getTeachingSlots(timetableSlots).map((slot) => (
+                  <option key={slot.id} value={`${slot.startTime}-${slot.endTime}`}>
+                    {slot.startTime}–{slot.endTime} ({slot.code})
+                  </option>
+                ))}
+                {getBreakSlots(timetableSlots).map((b) => (
+                  <option key={b.id} value={`${b.startTime}-${b.endTime}`} disabled>
+                    {b.startTime}–{b.endTime} ({t("alloc.breakBlocked")})
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : (
+            <>
+              <div>
+                <label className={labelCls}>{t("common.startTime")}</label>
+                <input
+                  type="time"
+                  value={startTimeStr}
+                  onChange={(e) => setStartTimeStr(e.target.value)}
+                  className={compactInputCls}
+                />
+              </div>
+              <div>
+                <label className={labelCls}>{t("common.endTime")}</label>
+                <input
+                  type="time"
+                  value={endTimeStr}
+                  onChange={(e) => setEndTimeStr(e.target.value)}
+                  className={compactInputCls}
+                />
+              </div>
+            </>
+          )}
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -233,7 +278,7 @@ export function RecurrenceClient() {
             {occurrences.map((o) => (
               <li key={o.date} className="py-2.5 flex items-center justify-between gap-2">
                 <span className="ltr-code font-semibold text-slate-800">
-                  {o.date} ({startTimeStr}–{endTimeStr})
+                  {formatDateDDMMYYYY(o.date)} ({startTimeStr}–{endTimeStr})
                 </span>
                 {o.compatible ? (
                   <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">

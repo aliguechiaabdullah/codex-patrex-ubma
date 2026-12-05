@@ -18,6 +18,7 @@ enum UserRole {
   FACULTY
   RECTORATE
   LAB_DIRECTOR
+  DEVELOPER
 }
 
 enum UnitType {
@@ -974,4 +975,67 @@ model RoomAllocationHistory {
 
   @@index([roomId, createdAt])
   @@map("room_allocation_histories")
+}
+
+model TimetableSlot {
+  id        String   @id @default(cuid())
+  slotOrder Int      @unique @map("slot_order")
+  code      String   @unique
+  label     String
+  startTime String   @map("start_time") // HH:MM Africa/Algiers
+  endTime   String   @map("end_time")   // HH:MM Africa/Algiers
+  isBreak   Boolean  @default(false) @map("is_break")
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("timetable_slots")
+}
+
+model TimetableSlotMigrationItem {
+  id                String    @id @default(cuid())
+  entityType        String    @map("entity_type") // RESERVATION | SHARED_ALLOCATION_SLOT
+  entityId          String    @map("entity_id")
+  roomCode          String    @map("room_code")
+  facultyId         String?   @map("faculty_id")
+  unitId            String?   @map("unit_id")
+  originalDate      String?   @map("original_date")
+  originalDayOfWeek Int       @map("original_day_of_week")
+  originalStartTime String    @map("original_start_time")
+  originalEndTime   String    @map("original_end_time")
+  mismatchReason    String    @map("mismatch_reason")
+  status            String    @default("PENDING_REVIEW") // PENDING_REVIEW | REMAPPED | KEPT_AS_LEGACY | REVERTED
+  proposedStartTime String?   @map("proposed_start_time")
+  proposedEndTime   String?   @map("proposed_end_time")
+  reviewedById      String?   @map("reviewed_by_id")
+  reviewedAt        DateTime? @map("reviewed_at")
+  reviewNotes       String?   @map("review_notes")
+  createdAt         DateTime  @default(now()) @map("created_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
+
+  @@unique([entityType, entityId])
+  @@index([status, facultyId])
+  @@map("timetable_slot_migration_items")
+}
+
+model DeveloperAuditLog {
+  id           String   @id @default(cuid())
+  requestId    String   @map("request_id")
+  actorId      String?  @map("actor_id")
+  actorEmail   String   @map("actor_email")
+  action       String
+  entityType   String   @map("entity_type")
+  entityId     String?  @map("entity_id")
+  beforeJson   Json?    @map("before_json")
+  afterJson    Json?    @map("after_json")
+  reason       String
+  ipAddress    String?  @map("ip_address")
+  userAgent    String?  @map("user_agent")
+  outcome      String   @default("SUCCESS") // SUCCESS | REJECTED | FAILED
+  errorMessage String?  @map("error_message")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  @@index([createdAt])
+  @@index([actorEmail, action])
+  @@map("developer_audit_logs")
 }

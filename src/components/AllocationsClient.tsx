@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { CheckCircle2, Copy, Download, Eye, Layers, Plus, Trash2 } from "lucide-react";
+import { CheckCircle2, Copy, Download, Eye, History, Layers, Plus, RotateCcw, Trash2 } from "lucide-react";
 import { useI18n } from "./I18nProvider";
 import { StatusBadge } from "./StatusBadge";
 import {
@@ -9,10 +9,16 @@ import {
   Button,
   PageHeader,
   SurfaceCard,
-  inputCls,
   labelCls,
   selectCls,
 } from "./ui/Primitives";
+import {
+  DEFAULT_TIMETABLE_SLOTS,
+  formatDateDDMMYYYY,
+  getBreakSlots,
+  getTeachingSlots,
+  type TimetableGridSlot,
+} from "@/lib/timetable-slots";
 import type { UserRole } from "@prisma/client";
 
 interface SemesterRow {
@@ -100,6 +106,24 @@ export function AllocationsClient({
   const [departments, setDepartments] = useState<UnitRow[]>([]);
   const [allocations, setAllocations] = useState<AllocationRow[]>([]);
   const [rooms, setRooms] = useState<RoomSummary[]>([]);
+  const [timetableSlots, setTimetableSlots] =
+    useState<TimetableGridSlot[]>(DEFAULT_TIMETABLE_SLOTS);
+  const [migrationItems, setMigrationItems] = useState<
+    Array<{
+      id: string;
+      entityType: string;
+      roomCode: string;
+      originalDate: string | null;
+      originalDayOfWeek: number;
+      originalStartTime: string;
+      originalEndTime: string;
+      mismatchReason: string;
+      status: string;
+      proposedStartTime: string | null;
+      proposedEndTime: string | null;
+    }>
+  >([]);
+  const [remapTargets, setRemapTargets] = useState<Record<string, string>>({});
   const [canPrepareDraft, setCanPrepareDraft] = useState(false);
   const [canPublish, setCanPublish] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -140,8 +164,17 @@ export function AllocationsClient({
       setDepartments(data.departments || []);
       setAllocations(data.allocations || []);
       setRooms(data.rooms || []);
+      if (Array.isArray(data.timetableSlots) && data.timetableSlots.length > 0) {
+        setTimetableSlots(data.timetableSlots);
+      }
       setCanPrepareDraft(Boolean(data.canPrepareDraft));
       setCanPublish(Boolean(data.canPublish));
+
+      const migRes = await fetch("/api/timetable-slots/migration");
+      if (migRes.ok) {
+        const migData = await migRes.json();
+        setMigrationItems(migData.items || []);
+      }
     } finally {
       setLoading(false);
     }
@@ -168,14 +201,15 @@ export function AllocationsClient({
         }))
       );
     } else {
+      const firstTeach = getTeachingSlots(timetableSlots)[0];
       setEditMode("EXCLUSIVE");
       setEditUnitId(existing?.assignedUnitId ?? room.responsibleUnitId ?? "");
       setEditSlots([
         {
           unitId: departments[0]?.id || "",
           dayOfWeek: 0,
-          startTime: "08:30",
-          endTime: "12:00",
+          startTime: firstTeach?.startTime ?? "08:00",
+          endTime: firstTeach?.endTime ?? "09:30",
         },
       ]);
     }
@@ -424,91 +458,137 @@ export function AllocationsClient({
               </div>
             ) : (
               <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-[#374151]">
-                    Créneaux hebdomadaires (Dimanche–Jeudi)
-                  </span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="text-xs font-semibold text-[#374151]">
+                      Créneaux hebdomadaires (Dimanche–Jeudi)
+                    </span>
+                    <div className="text-[11px] text-[#6B7280]">
+                      {t("alloc.slotRangeMode")}
+                    </div>
+                  </div>
                   <Button
                     type="button"
                     size="sm"
                     variant="secondary"
-                    onClick={() =>
+                    onClick={() => {
+                      const firstTeach = getTeachingSlots(timetableSlots)[0];
                       setEditSlots([
                         ...editSlots,
                         {
                           unitId: departments[0]?.id || "",
                           dayOfWeek: 0,
-                          startTime: "08:30",
-                          endTime: "12:00",
+                          startTime: firstTeach?.startTime ?? "08:00",
+                          endTime: firstTeach?.endTime ?? "09:30",
                         },
-                      ])
-                    }
+                      ]);
+                    }}
                   >
                     <Plus className="w-3.5 h-3.5" /> Ajouter créneau
                   </Button>
                 </div>
-                {editSlots.map((slot, idx) => (
-                  <div key={idx} className="grid grid-cols-1 sm:grid-cols-5 gap-2 items-center">
-                    <select
-                      value={slot.dayOfWeek}
-                      onChange={(e) => {
-                        const copy = [...editSlots];
-                        copy[idx].dayOfWeek = Number(e.target.value);
-                        setEditSlots(copy);
-                      }}
-                      className={selectCls}
-                    >
-                      {[0, 1, 2, 3, 4].map((d) => (
-                        <option key={d} value={d}>
-                          {DAY_LABELS_FR[d]}
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      type="time"
-                      value={slot.startTime}
-                      onChange={(e) => {
-                        const copy = [...editSlots];
-                        copy[idx].startTime = e.target.value;
-                        setEditSlots(copy);
-                      }}
-                      className={inputCls}
-                    />
-                    <input
-                      type="time"
-                      value={slot.endTime}
-                      onChange={(e) => {
-                        const copy = [...editSlots];
-                        copy[idx].endTime = e.target.value;
-                        setEditSlots(copy);
-                      }}
-                      className={inputCls}
-                    />
-                    <select
-                      value={slot.unitId}
-                      onChange={(e) => {
-                        const copy = [...editSlots];
-                        copy[idx].unitId = e.target.value;
-                        setEditSlots(copy);
-                      }}
-                      className={selectCls}
-                    >
-                      {departments.map((d) => (
-                        <option key={d.id} value={d.id}>
-                          {d.code} — {d.name}
-                        </option>
-                      ))}
-                    </select>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => setEditSlots(editSlots.filter((_, i) => i !== idx))}
-                    >
-                      <Trash2 className="w-4 h-4 text-[#B91C1C]" />
-                    </Button>
-                  </div>
-                ))}
+                {(() => {
+                  const teaching = getTeachingSlots(timetableSlots);
+                  const breaks = getBreakSlots(timetableSlots);
+                  const windowOptions: Array<{
+                    key: string;
+                    startTime: string;
+                    endTime: string;
+                    label: string;
+                  }> = [];
+                  for (let i = 0; i < teaching.length; i++) {
+                    let curEnd = teaching[i].endTime;
+                    windowOptions.push({
+                      key: `${teaching[i].startTime}-${curEnd}`,
+                      startTime: teaching[i].startTime,
+                      endTime: curEnd,
+                      label: `${teaching[i].startTime}–${curEnd}`,
+                    });
+                    for (let j = i + 1; j < teaching.length; j++) {
+                      if (teaching[j].startTime !== curEnd) break;
+                      curEnd = teaching[j].endTime;
+                      windowOptions.push({
+                        key: `${teaching[i].startTime}-${curEnd}`,
+                        startTime: teaching[i].startTime,
+                        endTime: curEnd,
+                        label: `${teaching[i].startTime}–${curEnd}`,
+                      });
+                    }
+                  }
+                  return editSlots.map((slot, idx) => {
+                    const currentKey = `${slot.startTime}-${slot.endTime}`;
+                    const hasExact = windowOptions.some((o) => o.key === currentKey);
+                    return (
+                      <div key={idx} className="grid grid-cols-1 sm:grid-cols-4 gap-2 items-center">
+                        <select
+                          value={slot.dayOfWeek}
+                          onChange={(e) => {
+                            const copy = [...editSlots];
+                            copy[idx].dayOfWeek = Number(e.target.value);
+                            setEditSlots(copy);
+                          }}
+                          className={selectCls}
+                        >
+                          {[0, 1, 2, 3, 4].map((d) => (
+                            <option key={d} value={d}>
+                              {DAY_LABELS_FR[d]}
+                            </option>
+                          ))}
+                        </select>
+                        <select
+                          value={currentKey}
+                          onChange={(e) => {
+                            const [st, et] = e.target.value.split("-");
+                            const copy = [...editSlots];
+                            copy[idx].startTime = st;
+                            copy[idx].endTime = et;
+                            setEditSlots(copy);
+                          }}
+                          className={selectCls}
+                        >
+                          {!hasExact && (
+                            <option value={currentKey}>
+                              {slot.startTime}–{slot.endTime} ({t("cal.legacyOffGrid")})
+                            </option>
+                          )}
+                          {windowOptions.map((opt) => (
+                            <option key={opt.key} value={opt.key}>
+                              {opt.label}
+                            </option>
+                          ))}
+                          {breaks.map((b) => (
+                            <option key={b.id} value={`${b.startTime}-${b.endTime}`} disabled>
+                              {b.startTime}–{b.endTime} ({t("alloc.breakBlocked")})
+                            </option>
+                          ))}
+                        </select>
+                        <select
+                          value={slot.unitId}
+                          onChange={(e) => {
+                            const copy = [...editSlots];
+                            copy[idx].unitId = e.target.value;
+                            setEditSlots(copy);
+                          }}
+                          className={selectCls}
+                        >
+                          {departments.map((d) => (
+                            <option key={d.id} value={d.id}>
+                              {d.code} — {d.name}
+                            </option>
+                          ))}
+                        </select>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => setEditSlots(editSlots.filter((_, i) => i !== idx))}
+                        >
+                          <Trash2 className="w-4 h-4 text-[#B91C1C]" />
+                        </Button>
+                      </div>
+                    );
+                  });
+                })()}
               </div>
             )}
 
@@ -593,6 +673,136 @@ export function AllocationsClient({
           </table>
         )}
       </SurfaceCard>
+
+      {/* Reversible Legacy Slot Migration Review */}
+      {(canPrepareDraft || canPublish || userRole === "RECTORATE") && (
+        <SurfaceCard className="p-5 space-y-3" data-testid="legacy-migration-panel">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-[#111827] flex items-center gap-2">
+                <History className="w-4 h-4 text-[#B91C1C]" aria-hidden="true" />
+                <span>{t("alloc.migrationTitle")}</span>
+              </h2>
+              <p className="text-xs text-[#4B5563] mt-0.5">{t("alloc.migrationSubtitle")}</p>
+            </div>
+            <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-[#F1F3F5] text-[#374151]">
+              {migrationItems.length}
+            </span>
+          </div>
+
+          {migrationItems.length === 0 ? (
+            <p className="text-xs text-[#065F46] bg-[#ECFDF5] border border-[#A7F3D0] rounded-lg px-3 py-2 font-medium">
+              {t("alloc.migrationEmpty")}
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {migrationItems.map((item) => {
+                const teach = getTeachingSlots(timetableSlots);
+                const selectedVal =
+                  remapTargets[item.id] ||
+                  `${teach[0]?.startTime ?? "08:00"}-${teach[0]?.endTime ?? "09:30"}`;
+                return (
+                  <div
+                    key={item.id}
+                    className="p-3 rounded-lg border border-[#E2E5EA] bg-[#F9FAFB] flex flex-wrap items-center justify-between gap-3 text-xs"
+                  >
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="font-bold text-[#111827] flex flex-wrap items-center gap-2">
+                        <span className="ltr-code">{item.roomCode}</span>
+                        <span className="text-[#6B7280]">({item.entityType})</span>
+                        <span className="px-2 py-0.5 rounded bg-white border border-[#E2E5EA] font-semibold">
+                          {item.status}
+                        </span>
+                      </div>
+                      <div className="text-[#4B5563] ltr-code">
+                        {item.originalDate ? formatDateDDMMYYYY(item.originalDate) : DAY_LABELS_FR[item.originalDayOfWeek]}{" "}
+                        · {item.originalStartTime}–{item.originalEndTime} ({item.mismatchReason})
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={selectedVal}
+                        onChange={(e) =>
+                          setRemapTargets((prev) => ({ ...prev, [item.id]: e.target.value }))
+                        }
+                        className={`${selectCls} w-36`}
+                      >
+                        {teach.map((s) => (
+                          <option key={s.id} value={`${s.startTime}-${s.endTime}`}>
+                            {s.startTime}–{s.endTime}
+                          </option>
+                        ))}
+                      </select>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="primary"
+                        onClick={async () => {
+                          const [st, et] = selectedVal.split("-");
+                          const res = await fetch("/api/timetable-slots/migration", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({
+                              itemId: item.id,
+                              action: "REMAP",
+                              targetStartTime: st,
+                              targetEndTime: et,
+                            }),
+                          });
+                          const d = await res.json().catch(() => ({}));
+                          if (!res.ok) {
+                            setMessage({ tone: "error", text: d.error || "Failed" });
+                          } else {
+                            await loadData(selectedSemesterId, selectedFacultyId || undefined);
+                          }
+                        }}
+                      >
+                        {t("alloc.migrationRemap")}
+                      </Button>
+                      {item.status === "PENDING_REVIEW" && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          onClick={async () => {
+                            await fetch("/api/timetable-slots/migration", {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({ itemId: item.id, action: "KEEP_LEGACY" }),
+                            });
+                            await loadData(selectedSemesterId, selectedFacultyId || undefined);
+                          }}
+                        >
+                          {t("alloc.migrationKeep")}
+                        </Button>
+                      )}
+                      {item.status === "REMAPPED" && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          onClick={async () => {
+                            await fetch("/api/timetable-slots/migration", {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({ itemId: item.id, action: "REVERT" }),
+                            });
+                            await loadData(selectedSemesterId, selectedFacultyId || undefined);
+                          }}
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>{t("alloc.migrationRevert")}</span>
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </SurfaceCard>
+      )}
     </div>
   );
 }

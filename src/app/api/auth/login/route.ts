@@ -21,7 +21,7 @@ export async function POST(req: NextRequest) {
       include: { unit: true },
     });
 
-    if (!user || !user.isActive) {
+    if (!user || !user.isActive || user.role === "DEVELOPER") {
       return NextResponse.json({ error: "Invalid credentials" }, { status: 401 });
     }
 

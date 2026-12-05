@@ -5,6 +5,7 @@ import Link from "next/link";
 import { ArrowLeft, Building2, CalendarCheck, CheckCircle2, Edit3, Users, Wrench } from "lucide-react";
 import { useI18n } from "./I18nProvider";
 import { StatusBadge } from "./StatusBadge";
+import { AccessDeniedCard } from "./AccessDeniedCard";
 import {
   AlertBanner,
   Button,
@@ -90,6 +91,7 @@ export function RoomDetailClient({ roomId, user }: { roomId: string; user?: Sess
   const { t, pickName, locale } = useI18n();
   const [room, setRoom] = useState<RoomDetail | null>(null);
   const [loading, setLoading] = useState(true);
+  const [forbidden, setForbidden] = useState(false);
   const [editing, setEditing] = useState(false);
   const [editStatus, setEditStatus] = useState("AVAILABLE");
   const [editMaxCap, setEditMaxCap] = useState(0);
@@ -103,7 +105,14 @@ export function RoomDetailClient({ roomId, user }: { roomId: string; user?: Sess
 
   const load = useCallback(async () => {
     setLoading(true);
+    setForbidden(false);
     const res = await fetch(`/api/rooms/${roomId}`);
+    if (res.status === 403) {
+      setForbidden(true);
+      setRoom(null);
+      setLoading(false);
+      return;
+    }
     if (res.ok) {
       const data = await res.json();
       setRoom(data.room);
@@ -164,6 +173,7 @@ export function RoomDetailClient({ roomId, user }: { roomId: string; user?: Sess
   }
 
   if (loading) return <LoadingSkeleton rows={3} />;
+  if (forbidden) return <AccessDeniedCard />;
   if (!room) return <EmptyState message={t("errors.roomNotFound")} />;
 
   return (

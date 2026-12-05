@@ -310,7 +310,7 @@ describe("Patrex R13 v2.0 Complete CDC Verification Suite", () => {
     // RG-06: Incompatible room type (REGULAR_CLASS in SPORTS_SPACE)
     const compatTry = await createReservation(teacherInfo, {
       roomId: sportRoom.id,
-      startTime: parseAlgiersDateTime(sun, "09:00"),
+      startTime: parseAlgiersDateTime(sun, "09:30"),
       endTime: parseAlgiersDateTime(sun, "11:00"),
       purpose: "Math lecture on football court",
       usageType: "REGULAR_CLASS",
@@ -422,7 +422,7 @@ describe("Patrex R13 v2.0 Complete CDC Verification Suite", () => {
       teacherMeca,
       {
         roomId: td7.id,
-        startTime: parseAlgiersDateTime(examDate, "09:00"),
+        startTime: parseAlgiersDateTime(examDate, "09:30"),
         endTime: parseAlgiersDateTime(examDate, "11:00"),
         purpose: "Séance MECA existante",
         usageType: "REGULAR_CLASS",
@@ -438,7 +438,7 @@ describe("Patrex R13 v2.0 Complete CDC Verification Suite", () => {
 
     const examChallenger = await createReservation(teacherInfo, {
       roomId: td7.id,
-      startTime: parseAlgiersDateTime(examDate, "09:00"),
+      startTime: parseAlgiersDateTime(examDate, "09:30"),
       endTime: parseAlgiersDateTime(examDate, "11:00"),
       purpose: "Examen EMD Prioritaire INFO",
       usageType: "EXAM",
@@ -488,8 +488,8 @@ describe("Patrex R13 v2.0 Complete CDC Verification Suite", () => {
         roomId: td8.id,
         startDate: thu1,
         endDate: thu3,
-        startTimeStr: "10:00",
-        endTimeStr: "11:30",
+        startTimeStr: "09:30",
+        endTimeStr: "11:00",
         usageType: "REGULAR_CLASS",
         purpose: "W4 Série EDT Jeudi",
         headcount: 25,
@@ -515,8 +515,8 @@ describe("Patrex R13 v2.0 Complete CDC Verification Suite", () => {
         roomId: td8.id,
         startDate: thu1,
         endDate: thu3,
-        startTimeStr: "10:00",
-        endTimeStr: "11:30",
+        startTimeStr: "09:30",
+        endTimeStr: "11:00",
         usageType: "REGULAR_CLASS",
         purpose: "W4 Série EDT Jeudi",
         headcount: 25,
@@ -543,8 +543,8 @@ describe("Patrex R13 v2.0 Complete CDC Verification Suite", () => {
     const ap2Res = await v1AvailGet(
       new NextRequest(
         `http://localhost/api/v1/rooms/availability?roomCodes=INFO-TD-08&start=${encodeURIComponent(
-          `${thu1}T10:00:00+01:00`
-        )}&end=${encodeURIComponent(`${thu1}T11:30:00+01:00`)}`,
+          `${thu1}T09:30:00+01:00`
+        )}&end=${encodeURIComponent(`${thu1}T11:00:00+01:00`)}`,
         { headers: { "X-API-Key": R2_KEY } }
       )
     );
@@ -613,13 +613,13 @@ describe("Patrex R13 v2.0 Complete CDC Verification Suite", () => {
     expect(createdTk.isRecurrentAlert).toBe(true);
 
     // Schedule blocking maintenance overlapping a reservation & check WebhookDeliveryLog
-    const tue = nextWeekdayDateStr(2, 6);
+    const tue = nextWeekdayDateStr(2, 20);
     const rOverlap = await createReservation(
       teacherInfo,
       {
         roomId: td2.id,
-        startTime: parseAlgiersDateTime(tue, "09:00"),
-        endTime: parseAlgiersDateTime(tue, "11:00"),
+        startTime: parseAlgiersDateTime(tue, "16:00"),
+        endTime: parseAlgiersDateTime(tue, "17:30"),
         purpose: "Course flagged by blocking maintenance",
         usageType: "REGULAR_CLASS",
         headcount: 20,
@@ -633,8 +633,8 @@ describe("Patrex R13 v2.0 Complete CDC Verification Suite", () => {
     await decideReservation({ actor: deptInfo, reservationId: overlapId, decision: "CONFIRM" });
 
     const sched = await scheduleMaintenanceTicket(maintMgr, createdTk.id, {
-      scheduledStart: parseAlgiersDateTime(tue, "08:30"),
-      scheduledEnd: parseAlgiersDateTime(tue, "12:00"),
+      scheduledStart: parseAlgiersDateTime(tue, "15:30"),
+      scheduledEnd: parseAlgiersDateTime(tue, "18:00"),
       providerType: "INTERNAL",
       providerName: "Équipe Électrique UBMA",
       isBlocking: true,

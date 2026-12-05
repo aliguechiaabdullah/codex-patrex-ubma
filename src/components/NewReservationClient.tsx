@@ -20,6 +20,12 @@ import {
   selectCls,
   SurfaceCard,
 } from "./ui/Primitives";
+import {
+  DEFAULT_TIMETABLE_SLOTS,
+  getBreakSlots,
+  getTeachingSlots,
+  type TimetableGridSlot,
+} from "@/lib/timetable-slots";
 import type { SessionUser } from "@/lib/permissions";
 
 interface RoomOption {
@@ -66,12 +72,14 @@ export function NewReservationClient({ user }: { user: SessionUser }) {
   const { t, pickName, locale } = useI18n();
 
   const [rooms, setRooms] = useState<RoomOption[]>([]);
+  const [timetableSlots, setTimetableSlots] =
+    useState<TimetableGridSlot[]>(DEFAULT_TIMETABLE_SLOTS);
   const [roomId, setRoomId] = useState(sp.get("roomId") || "");
   const [date, setDate] = useState(
     sp.get("date") || new Date(Date.now() + 48 * 3600 * 1000).toISOString().slice(0, 10)
   );
-  const [startHHMM, setStartHHMM] = useState(sp.get("start") || "09:00");
-  const [endHHMM, setEndHHMM] = useState(sp.get("end") || "11:00");
+  const [startHHMM, setStartHHMM] = useState(sp.get("start") || "08:00");
+  const [endHHMM, setEndHHMM] = useState(sp.get("end") || "09:30");
   const [usageType, setUsageType] = useState("REGULAR_CLASS");
   const [isEmd, setIsEmd] = useState(false);
   const [wheelchairAccessRequired, setWheelchairAccessRequired] = useState(false);
@@ -96,6 +104,14 @@ export function NewReservationClient({ user }: { user: SessionUser }) {
           setRoomId(visible[0].id);
         }
       });
+    fetch("/api/timetable-slots")
+      .then((r) => r.json())
+      .then((d) => {
+        if (Array.isArray(d.slots) && d.slots.length > 0) {
+          setTimetableSlots(d.slots);
+        }
+      })
+      .catch(() => {});
   }, [user.role]);
 
   function toggleEq(eq: string) {
@@ -349,6 +365,47 @@ export function NewReservationClient({ user }: { user: SessionUser }) {
             </label>
           </div>
 
+          {/* Official timetable fixed slots selector (always shown; mandatory for REGULAR_CLASS) */}
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className={labelCls}>{t("cal.slotsSelectedPeriod")}</span>
+              {usageType === "REGULAR_CLASS" && (
+                <span className="text-[11px] text-[#4B5563]">{t("cal.selectSlotHint")}</span>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {getTeachingSlots(timetableSlots).map((slot) => {
+                const selectedSlot = startHHMM === slot.startTime && endHHMM === slot.endTime;
+                return (
+                  <button
+                    key={slot.id}
+                    type="button"
+                    onClick={() => {
+                      setStartHHMM(slot.startTime);
+                      setEndHHMM(slot.endTime);
+                    }}
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border ui-transition cursor-pointer ltr-code ${
+                      selectedSlot
+                        ? "bg-[var(--ubma-button)] text-white border-[var(--ubma-button-hover)]"
+                        : "bg-white text-[#374151] border-[#CBD2DC] hover:bg-[#F9FAFB]"
+                    }`}
+                  >
+                    {slot.startTime}–{slot.endTime}
+                  </button>
+                );
+              })}
+              {getBreakSlots(timetableSlots).map((brk) => (
+                <span
+                  key={brk.id}
+                  aria-disabled="true"
+                  className="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-[#FDE68A] bg-[#FFFBEB] text-[#92400E] select-none ltr-code"
+                >
+                  {brk.startTime}–{brk.endTime} · {t("alloc.breakBlocked")}
+                </span>
+              ))}
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
               <label className={labelCls}>{t("common.date")}</label>
@@ -365,6 +422,7 @@ export function NewReservationClient({ user }: { user: SessionUser }) {
               <input
                 type="time"
                 required
+                disabled={usageType === "REGULAR_CLASS"}
                 value={startHHMM}
                 onChange={(e) => setStartHHMM(e.target.value)}
                 className={inputCls}
@@ -375,6 +433,7 @@ export function NewReservationClient({ user }: { user: SessionUser }) {
               <input
                 type="time"
                 required
+                disabled={usageType === "REGULAR_CLASS"}
                 value={endHHMM}
                 onChange={(e) => setEndHHMM(e.target.value)}
                 className={inputCls}

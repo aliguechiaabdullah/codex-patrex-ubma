@@ -28,6 +28,7 @@ import {
   parseAlgiersDateTime,
 } from "./calendar";
 import { resolveEffectiveRoomManager } from "./allocations";
+import { getTimetableGridConfig, validateAcademicTimetableInterval } from "./timetable-slots";
 
 export const CAMPUS_TIMEZONE = "Africa/Algiers";
 
@@ -356,7 +357,8 @@ export async function findCompatibleAlternatives(params: {
     ) {
       const durationMs = params.endTime.getTime() - params.startTime.getTime();
       const baseDateStr = getAlgiersDateParts(params.startTime).dateStr;
-      const candidateStarts = ["08:00", "09:30", "11:00", "12:30", "14:00", "15:30", "17:00"];
+      const { teachingSlots } = await getTimetableGridConfig();
+      const candidateStarts = teachingSlots.map((s) => s.startTime);
 
       for (const dayOffset of [0, 1]) {
         if (alternatives.length >= limit) break;
@@ -615,6 +617,26 @@ export async function createReservation(
           code: "INCOMPATIBLE_ROOM_TYPE",
           message: typeCompat.reason,
         };
+      }
+
+      // RG-TIMETABLE-BREAK & RG-TIMETABLE-GRID: Academic timetable sessions (REGULAR_CLASS only)
+      if (input.usageType === "REGULAR_CLASS") {
+        const slotStartParts = getAlgiersDateParts(input.startTime);
+        const slotEndParts = getAlgiersDateParts(input.endTime);
+        const gridCheck = await validateAcademicTimetableInterval({
+          startTime: slotStartParts.timeStr,
+          endTime: slotEndParts.timeStr,
+          mode: "SINGLE_CLASS",
+        });
+        if (!gridCheck.ok) {
+          return {
+            ok: false,
+            status: 400,
+            ruleId: gridCheck.ruleId,
+            code: gridCheck.code,
+            message: gridCheck.reason,
+          };
+        }
       }
 
       // RG-06 / RG-07: Headcount & Exam / EMD capacity check
@@ -1520,9 +1542,10 @@ export async function previewWeeklyRecurrence(params: {
   endDate: string;
   startTimeStr: string;
   endTimeStr: string;
+  usageType?: UsageType;
   isApiClient?: boolean;
   systemCode?: "R2" | "R6";
-}): Promise<{ ok: boolean; error?: string; occurrences: RecurrenceOccurrenceCheck[] }> {
+}): Promise<{ ok: boolean; ruleId?: string; error?: string; occurrences: RecurrenceOccurrenceCheck[] }> {
   const room = await prisma.room.findUnique({ where: { id: params.roomId } });
   if (!room) return { ok: false, error: "Room not found", occurrences: [] };
 
@@ -1530,6 +1553,17 @@ export async function previewWeeklyRecurrence(params: {
   const endDay = parseAlgiersDateTime(params.endDate, "00:00");
   if (Number.isNaN(startDay.getTime()) || Number.isNaN(endDay.getTime()) || endDay < startDay) {
     return { ok: false, error: "Invalid recurrence date range", occurrences: [] };
+  }
+
+  if (!params.usageType || params.usageType === "REGULAR_CLASS") {
+    const gridCheck = await validateAcademicTimetableInterval({
+      startTime: params.startTimeStr,
+      endTime: params.endTimeStr,
+      mode: "SINGLE_CLASS",
+    });
+    if (!gridCheck.ok) {
+      return { ok: false, ruleId: gridCheck.ruleId, error: gridCheck.reason, occurrences: [] };
+    }
   }
 
   const occurrences: RecurrenceOccurrenceCheck[] = [];
@@ -1749,7 +1783,7 @@ export async function createWeeklyRecurrence(
     systemCode,
   });
   if (!preview.ok) {
-    return { ok: false, status: 400, message: preview.error };
+    return { ok: false, status: 400, ruleId: preview.ruleId, message: preview.error };
   }
 
   // W4 R2 EDT auto-confirms compatible occurrences inside published slots

@@ -8,6 +8,7 @@ import {
 import { getAlgiersDateParts } from "./calendar";
 import { createNotification } from "../notifications";
 import { emitPatrexEvent } from "../events";
+import { getTimetableGridConfig, validateAcademicTimetableInterval } from "./timetable-slots";
 
 export interface ResolvedRoomManager {
   ok: boolean;
@@ -253,6 +254,8 @@ export async function listSemesterAllocations(params: {
   semesterId?: string;
   facultyId?: string;
 }) {
+  const { slots: timetableSlots } = await getTimetableGridConfig();
+
   const semesters = await prisma.academicSemester.findMany({
     orderBy: [{ startDate: "desc" }],
   });
@@ -263,7 +266,7 @@ export async function listSemesterAllocations(params: {
     semesters[0]?.id;
 
   if (!activeSemesterId) {
-    return { semesters: [], activeSemester: null, allocations: [] };
+    return { semesters: [], activeSemester: null, allocations: [], timetableSlots };
   }
 
   const activeSemester = semesters.find((s) => s.id === activeSemesterId) ?? null;
@@ -305,7 +308,7 @@ export async function listSemesterAllocations(params: {
     orderBy: { room: { code: "asc" } },
   });
 
-  return { semesters, activeSemester, allocations };
+  return { semesters, activeSemester, allocations, timetableSlots };
 }
 
 export async function upsertDraftAllocation(
@@ -351,14 +354,53 @@ export async function upsertDraftAllocation(
         message: "RG-02: Shared allocations cannot have a single exclusive assignedUnitId.",
       };
     }
-    // Check slot validity and non-overlap
+
+    const [buildingScheds, sysSettings, gridConfig] = await Promise.all([
+      prisma.buildingOpeningSchedule.findMany({ where: { buildingId: room.buildingId } }),
+      prisma.systemSettings.findUnique({ where: { id: 1 } }),
+      getTimetableGridConfig(),
+    ]);
+    const schedByDow = new Map(buildingScheds.map((bs) => [bs.dayOfWeek, bs]));
+    const defaultOpen = sysSettings?.openingHour ?? "07:30";
+    const defaultClose = sysSettings?.closingHour ?? "18:30";
+    const defaultClosedDays = sysSettings?.closedDays ?? [5, 6];
+
+    // Check slot validity, building opening hours (RG-05), break (RG-TIMETABLE-BREAK), fixed grid (RG-TIMETABLE-GRID), and non-overlap
     for (let i = 0; i < slots.length; i++) {
       const s = slots[i];
       if (s.startTime >= s.endTime) {
         return { ok: false as const, status: 400, message: "Invalid shared slot time interval." };
       }
-      if (s.dayOfWeek === 5 || s.dayOfWeek === 6) {
-        return { ok: false as const, status: 400, message: "RG-05: Shared slots cannot be scheduled on Friday/Saturday." };
+      const bSched = schedByDow.get(s.dayOfWeek);
+      const isClosedDay = bSched ? bSched.isClosed : defaultClosedDays.includes(s.dayOfWeek);
+      if (isClosedDay || s.dayOfWeek === 5 || s.dayOfWeek === 6) {
+        return {
+          ok: false as const,
+          status: 400,
+          message: "RG-05: Shared slots cannot be scheduled on a closed building day (Friday/Saturday).",
+        };
+      }
+      const openTime = bSched?.openTime ?? defaultOpen;
+      const closeTime = bSched?.closeTime ?? defaultClose;
+      if (s.startTime < openTime || s.endTime > closeTime) {
+        return {
+          ok: false as const,
+          status: 400,
+          message: `RG-05: Shared slot ${s.startTime}-${s.endTime} falls outside building opening schedule (${openTime}-${closeTime}).`,
+        };
+      }
+      const gridCheck = await validateAcademicTimetableInterval({
+        startTime: s.startTime,
+        endTime: s.endTime,
+        mode: "SHARED_BLOCK",
+        slots: gridConfig.slots,
+      });
+      if (!gridCheck.ok) {
+        return {
+          ok: false as const,
+          status: 400,
+          message: gridCheck.reason!,
+        };
       }
       for (let j = i + 1; j < slots.length; j++) {
         const o = slots[j];

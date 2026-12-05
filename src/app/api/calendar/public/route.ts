@@ -24,6 +24,7 @@ export async function GET(req: NextRequest) {
     buildingId: sp.get("buildingId") || undefined,
     roomId: sp.get("roomId") || undefined,
     ownerScope: (sp.get("ownerScope") as OwnerScope | null) || undefined,
+    semesterId: sp.get("semesterId") || undefined,
   });
 
   return NextResponse.json(data);

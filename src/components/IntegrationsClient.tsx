@@ -21,8 +21,8 @@ export function IntegrationsClient() {
   const [selectedSystem, setSelectedSystem] = useState<"R2" | "R6">("R2");
   const [roomCode, setRoomCode] = useState("AMPHI-1");
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
-  const [startHHMM, setStartHHMM] = useState("14:00");
-  const [endHHMM, setEndHHMM] = useState("16:00");
+  const [startHHMM, setStartHHMM] = useState("08:00");
+  const [endHHMM, setEndHHMM] = useState("09:30");
   const [purpose, setPurpose] = useState("Conférence IA & Systèmes (R6)");
   const [idempotencyKey, setIdempotencyKey] = useState(() => `demo-${Date.now()}`);
   const [apiResponse, setApiResponse] = useState<string>("");

@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { OwnerScope } from "@prisma/client";
+import { OwnerScope, SemesterStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { getPublicOccupancyCalendar, getAlgiersDateParts } from "@/lib/services/calendar";
+import { getTimetableGridConfig } from "@/lib/services/timetable-slots";
 import { getCampusNow } from "@/lib/clock";
 
 export async function GET(req: NextRequest) {
@@ -17,6 +18,7 @@ export async function GET(req: NextRequest) {
   const buildingId = sp.get("buildingId") || undefined;
   const roomId = sp.get("roomId") || undefined;
   const ownerScope = (sp.get("ownerScope") as OwnerScope | null) || undefined;
+  const semesterId = sp.get("semesterId") || undefined;
 
   const from = fromStr ? new Date(fromStr) : new Date(campusNow.getTime() - 2 * 86400 * 1000);
   const to = toStr ? new Date(toStr) : new Date(campusNow.getTime() + 14 * 86400 * 1000);
@@ -34,10 +36,18 @@ export async function GET(req: NextRequest) {
       buildingId,
       roomId,
       ownerScope,
+      semesterId,
     });
     return NextResponse.json({
       anonymous: true,
       campusNow: campusNow.toISOString(),
+      timetableSlots: pub.timetableSlots,
+      semesters: pub.semesters,
+      activeSemester: pub.activeSemester,
+      openingDefaults: pub.openingDefaults,
+      buildingSchedules: pub.buildingSchedules,
+      scheduleExceptions: pub.scheduleExceptions,
+      derogations: pub.derogations,
       rooms: pub.rooms,
       events: pub.events.map((e) => ({
         id: e.id,
@@ -92,8 +102,21 @@ export async function GET(req: NextRequest) {
   });
 
   const roomIds = rooms.map((r) => r.id);
+  const buildingIds = [...new Set(rooms.map((r) => r.buildingId))];
+  const fromStrKey = getAlgiersDateParts(from).dateStr;
+  const toStrKey = getAlgiersDateParts(to).dateStr;
 
-  const [reservations, maintenanceTickets, academicCalendar] = await Promise.all([
+  const [
+    reservations,
+    maintenanceTickets,
+    academicCalendar,
+    timetableGrid,
+    allSemesters,
+    sysSettings,
+    buildingSchedules,
+    scheduleExceptions,
+    derogations,
+  ] = await Promise.all([
     roomIds.length > 0
       ? prisma.reservation.findMany({
           where: {
@@ -142,14 +165,54 @@ export async function GET(req: NextRequest) {
       : Promise.resolve([]),
     prisma.academicCalendarEntry.findMany({
       where: {
-        startDate: { lte: getAlgiersDateParts(to).dateStr },
-        endDate: { gte: getAlgiersDateParts(from).dateStr },
+        startDate: { lte: toStrKey },
+        endDate: { gte: fromStrKey },
       },
       orderBy: { startDate: "asc" },
     }),
+    getTimetableGridConfig(),
+    prisma.academicSemester.findMany({
+      where: { status: { in: [SemesterStatus.PUBLISHED, SemesterStatus.ARCHIVED] } },
+      orderBy: [{ startDate: "desc" }],
+    }),
+    prisma.systemSettings.findUnique({ where: { id: 1 } }),
+    buildingIds.length > 0
+      ? prisma.buildingOpeningSchedule.findMany({ where: { buildingId: { in: buildingIds } } })
+      : Promise.resolve([]),
+    prisma.roomScheduleException.findMany({
+      where: { date: { gte: fromStrKey, lte: toStrKey } },
+    }),
+    prisma.calendarDerogation.findMany({
+      where: { date: { gte: fromStrKey, lte: toStrKey } },
+    }),
   ]);
 
+  const nowStr = getAlgiersDateParts(campusNow).dateStr;
+  const semesters = allSemesters.map((s) => ({
+    id: s.id,
+    code: s.code,
+    name: s.name,
+    nameEn: s.nameEn,
+    nameAr: s.nameAr,
+    startDate: getAlgiersDateParts(s.startDate).dateStr,
+    endDate: getAlgiersDateParts(s.endDate).dateStr,
+    status: s.status,
+  }));
+  const activeSemester =
+    (semesterId ? semesters.find((s) => s.id === semesterId) : undefined) ??
+    semesters.find(
+      (s) => s.status === "PUBLISHED" && s.startDate <= nowStr && s.endDate >= nowStr
+    ) ??
+    semesters.find((s) => s.status === "PUBLISHED") ??
+    semesters[0] ??
+    null;
+
   const sanitizedReservations = reservations
+    .filter((r) => {
+      if (r.usageType !== "REGULAR_CLASS" || !activeSemester) return true;
+      const dk = getAlgiersDateParts(r.startTime).dateStr;
+      return dk >= activeSemester.startDate && dk <= activeSemester.endDate;
+    })
     .map((r) => {
       const isOwn = r.requesterId === user.id;
       const isSameFacultyManager =
@@ -212,6 +275,17 @@ export async function GET(req: NextRequest) {
   return NextResponse.json({
     anonymous: false,
     campusNow: campusNow.toISOString(),
+    timetableSlots: timetableGrid.slots,
+    semesters,
+    activeSemester,
+    openingDefaults: {
+      openingHour: sysSettings?.openingHour ?? "07:30",
+      closingHour: sysSettings?.closingHour ?? "18:30",
+      closedDays: sysSettings?.closedDays ?? [5, 6],
+    },
+    buildingSchedules,
+    scheduleExceptions,
+    derogations,
     rooms,
     events: sanitizedReservations,
     maintenance: maintenanceTickets.map((m) => ({

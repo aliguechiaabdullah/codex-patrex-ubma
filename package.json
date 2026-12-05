@@ -15,6 +15,7 @@
     "db:seed": "tsx prisma/seed.ts",
     "db:reset": "tsx prisma/reset.ts",
     "db:studio": "prisma studio",
+    "dev:create-developer": "node scripts/create-developer.mjs",
     "client:r2r6": "node scripts/r2-r6-client.mjs"
   },
   "dependencies": {

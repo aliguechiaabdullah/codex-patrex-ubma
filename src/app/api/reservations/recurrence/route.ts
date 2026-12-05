@@ -28,8 +28,9 @@ export async function POST(req: NextRequest) {
 
   const result = await createWeeklyRecurrence(user, parsed.data);
   if (!result.ok) {
+    const r = result as { message?: string; messageKey?: string; ruleId?: string };
     return NextResponse.json(
-      { error: (result as { message?: string }).message || "Failed", messageKey: (result as { messageKey?: string }).messageKey },
+      { error: r.message || "Failed", messageKey: r.messageKey, ruleId: r.ruleId },
       { status: result.status }
     );
   }

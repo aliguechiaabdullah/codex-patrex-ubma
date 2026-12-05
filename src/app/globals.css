@@ -14,7 +14,7 @@
   --ubma-ink: #111827;
   --ubma-ink-muted: #4b5563;
   --ubma-primary: #b91c1c;
-  --ubma-primary-hover: #991b1b;
+  --ubma-primary-hover: #148d5f;
   --ubma-primary-soft: #fef2f2;
   --ubma-secondary: #047857;
   --ubma-secondary-soft: #ecfdf5;
@@ -98,6 +98,7 @@ th.ltr-code {
 }
 
 @media (prefers-reduced-motion: reduce) {
+
   *,
   *::before,
   *::after {

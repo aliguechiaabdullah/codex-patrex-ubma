@@ -60,3 +60,33 @@ npm run client:r2r6   # Démonstration CLI API provisoire R2/R6
 | Enseignant INFO (A2) | `TEACHER` | `teacher@patrex.local` |
 | Enseignante MECA (A2) | `TEACHER` | `teacher2@patrex.local` |
 | Étudiant Public (A1) | `STUDENT` | `student@patrex.local` |
+
+---
+
+## Console Développeur Protégée (`/dev-console`)
+
+La console `/dev-console` est réservée exclusivement à l'administration technique par des comptes ayant le rôle séparé `DEVELOPER`. Elle n'est **jamais** liée dans la navigation universitaire, ne figure pas dans les comptes de démonstration, et renvoie `404 Not Found` aux utilisateurs non autorisés ou lorsque la console est désactivée.
+
+### Provisionnement sécurisé du premier compte développeur
+
+Aucun mot de passe développeur n'est enregistré dans le dépôt ou dans `prisma/seed.ts`. Créez le premier compte uniquement via la commande CLI :
+
+```bash
+npm run dev:create-developer -- --email dev.admin@patrex.local --password "MotDePasseLongEtComplexe!" --name "Patrex Maintainer"
+```
+
+Ou via les variables d'environnement `DEV_ADMIN_EMAIL` et `DEV_ADMIN_PASSWORD` (hachage `bcryptjs` à 12 tours, minimum 12 caractères).
+
+### Variables d'environnement & désactivation en production
+
+- `DEV_CONSOLE_ENABLED="false"` : **désactivée par défaut en production** (`NODE_ENV=production`). Passez à `"true"` uniquement sur fenêtre d'intervention contrôlée puis repassez à `"false"` (ou supprimez la variable) et redémarrez le service pour la couper.
+- `DEV_CONSOLE_ALLOWED_IPS` : liste CSV d'IPs autorisées (ex. `127.0.0.1,10.20.0.15`).
+- `DEV_CONSOLE_ALLOWED_EMAILS` : liste CSV d'emails `DEVELOPER` autorisés.
+- `DEV_CONSOLE_SESSION_TTL_MINUTES` : durée de session courte (défaut `20` min, cookie `HttpOnly` + `SameSite=Strict`, jeton CSRF requis sur toute écriture).
+- `DEV_CONSOLE_TOTP_SECRET` : secret Base32 optionnel pour activer la validation TOTP (RFC-6238, 6 chiffres).
+- `DEV_CONSOLE_SQL_ENABLED="false"` : garde la console SQL **lecture seule** désactivée par défaut ; utilisable uniquement hors production avec `"true"` (`SET LOCAL TRANSACTION READ ONLY`, timeout `3000ms`, plafond `100` lignes).
+
+### Limites MFA & Sauvegarde documentées
+
+- **Écart MFA** : la pile d'authentification de base ne stocke pas de facteurs WebAuthn/TOTP par utilisateur en base. Si `DEV_CONSOLE_TOTP_SECRET` n'est pas configuré, la connexion développeur repose sur mot de passe haché + listes blanches IP/email + limitation de débit + TTL court ; cet écart est explicitement affiché dans `/dev-console` et `/dev-console/login`.
+- **Sauvegarde manuelle avant opération destructive** : l'export intégré génère un instantané JSON logique vérifié (SHA-256, secrets exclus). Pour une sauvegarde PostgreSQL physique complète avant migration ou reset hors production, exécutez `pg_dump "$DATABASE_URL" --format=custom --no-owner --file="patrex-backup.dump"`.

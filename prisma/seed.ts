@@ -19,6 +19,7 @@ import {
 } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import ubmaRef from "./ubma-reference.json";
+import { DEFAULT_TIMETABLE_SLOTS, getTeachingSlots } from "../src/lib/timetable-slots";
 
 const prisma = new PrismaClient();
 
@@ -52,6 +53,8 @@ export async function runSeed() {
   }
 
   await prisma.$transaction([
+    prisma.timetableSlotMigrationItem.deleteMany(),
+    prisma.timetableSlot.deleteMany(),
     prisma.webhookDeliveryLog.deleteMany(),
     prisma.auditLog.deleteMany(),
     prisma.notification.deleteMany(),
@@ -92,7 +95,21 @@ export async function runSeed() {
     prisma.university.deleteMany(),
   ]);
 
-  // 1. Verified University + 8 Official UBMA Faculties (from prisma/ubma-reference.json)
+  // 1. Fixed Timetable Grid Configuration (Africa/Algiers)
+  await prisma.timetableSlot.createMany({
+    data: DEFAULT_TIMETABLE_SLOTS.map((s) => ({
+      id: s.id,
+      slotOrder: s.slotOrder,
+      code: s.code,
+      label: s.label,
+      startTime: s.startTime,
+      endTime: s.endTime,
+      isBreak: s.isBreak,
+      isActive: s.isActive,
+    })),
+  });
+
+  // 2. Verified University + 8 Official UBMA Faculties (from prisma/ubma-reference.json)
   const uni = await prisma.university.create({
     data: {
       code: ubmaRef.university.code,
@@ -906,7 +923,7 @@ export async function runSeed() {
             unitId: unitByCode.get("DEPT-ELEC")!.id,
             dayOfWeek: 0,
             startTime: "08:00",
-            endTime: "13:00",
+            endTime: "12:30",
           },
           {
             allocationId: alloc.id,
@@ -915,7 +932,7 @@ export async function runSeed() {
             unitId: unitByCode.get("DEPT-ELTH")!.id,
             dayOfWeek: 4,
             startTime: "08:00",
-            endTime: "13:00",
+            endTime: "12:30",
           },
         ],
       });
@@ -1059,23 +1076,18 @@ export async function runSeed() {
   await prisma.ramadanTimetableSlot.createMany({
     data: [
       { standardStart: "08:00", standardEnd: "09:30", ramadanStart: "08:30", ramadanEnd: "09:45" },
-      { standardStart: "09:40", standardEnd: "11:10", ramadanStart: "09:50", ramadanEnd: "11:05" },
-      { standardStart: "11:20", standardEnd: "12:50", ramadanStart: "11:10", ramadanEnd: "12:25" },
-      { standardStart: "14:00", standardEnd: "15:30", ramadanStart: "13:30", ramadanEnd: "14:45" },
-      { standardStart: "15:40", standardEnd: "17:10", ramadanStart: "14:50", ramadanEnd: "16:05" },
+      { standardStart: "09:30", standardEnd: "11:00", ramadanStart: "09:50", ramadanEnd: "11:05" },
+      { standardStart: "11:00", standardEnd: "12:30", ramadanStart: "11:10", ramadanEnd: "12:25" },
+      { standardStart: "13:00", standardEnd: "14:30", ramadanStart: "13:15", ramadanEnd: "14:30" },
+      { standardStart: "14:30", standardEnd: "16:00", ramadanStart: "14:35", ramadanEnd: "15:50" },
+      { standardStart: "16:00", standardEnd: "17:30", ramadanStart: "15:55", ramadanEnd: "17:10" },
     ],
   });
 
   // 10. 150 Reservations (including 20 past R2 sessions without open attendance + USED/NOT_USED/UNKNOWN + Central + Other 7 Faculties)
   const infoRooms = allRooms.filter((r) => r.code.startsWith("INFO-TD-"));
   const otherRooms = allRooms.filter((r) => !r.code.startsWith("INFO-TD-"));
-  const slotPairs = [
-    ["08:00", "09:30"],
-    ["09:45", "11:15"],
-    ["11:30", "13:00"],
-    ["14:00", "15:30"],
-    ["15:45", "17:15"],
-  ];
+  const slotPairs = getTeachingSlots(DEFAULT_TIMETABLE_SLOTS).map((s) => [s.startTime, s.endTime] as const);
 
   // Track used room+day+slot so EXCLUDE constraint never collides!
   const occupiedKeys = new Set<string>();
