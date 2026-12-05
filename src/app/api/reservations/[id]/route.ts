@@ -10,6 +10,7 @@ import {
 } from "@/lib/permissions";
 import { resolveEffectiveRoomManager } from "@/lib/services/allocations";
 import { findCompatibleAlternatives } from "@/lib/services/reservations";
+import { logSecurityAudit, PRIVATE_NO_STORE_HEADERS, resolveUserScope } from "@/lib/policy";
 
 export async function GET(
   req: NextRequest,
@@ -43,8 +44,17 @@ export async function GET(
 
   if (!reservation) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
+  const scope = await resolveUserScope(user);
+
   if (!canReadReservation(user, reservation)) {
-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    await logSecurityAudit({
+      actorId: user.id,
+      action: "ACCESS_DENIED",
+      entityType: "Reservation",
+      entityId: reservation.id,
+      scopeSummary: `${user.role}:${scope.facultyId ?? "none"}`,
+    });
+    return NextResponse.json({ error: "Not found" }, { status: 404 });
   }
 
   let qrDataUrl: string | null = null;
@@ -61,6 +71,7 @@ export async function GET(
 
   const alternatives = reservation.affectedByMaintenanceId
     ? await findCompatibleAlternatives({
+        user,
         excludedRoomId: reservation.roomId,
         startTime: reservation.startTime,
         endTime: reservation.endTime,
@@ -87,17 +98,20 @@ export async function GET(
     !reservation.arbitrationRequired &&
     canActAsResolvedRoomManager(user, resolvedMgr, reservation.requesterId).allowed;
 
-  return NextResponse.json({
-    reservation,
-    qrDataUrl,
-    verifyUrl,
-    alternatives,
-    resolvedManagerKind: resolvedMgr.kind,
-    canApprove,
-    canArbitrate:
-      reservation.arbitrationRequired &&
-      reservation.arbitrationStatus === "PENDING" &&
-      canArbitrateReservation(user, reservation.arbitrationScope, reservation.room, reservation.requesterId),
-    canCancel: canCancelReservation(user, reservation),
-  });
+  return NextResponse.json(
+    {
+      reservation,
+      qrDataUrl,
+      verifyUrl,
+      alternatives,
+      resolvedManagerKind: resolvedMgr.kind,
+      canApprove,
+      canArbitrate:
+        reservation.arbitrationRequired &&
+        reservation.arbitrationStatus === "PENDING" &&
+        canArbitrateReservation(user, reservation.arbitrationScope, reservation.room, reservation.requesterId),
+      canCancel: canCancelReservation(user, reservation),
+    },
+    { headers: PRIVATE_NO_STORE_HEADERS }
+  );
 }

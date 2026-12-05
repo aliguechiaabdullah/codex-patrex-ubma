@@ -11,8 +11,16 @@ import {
   canReadReservation,
   canRequestUsageType,
   canViewMaintenanceCosts,
-  isWithinMaintenanceScope,
+  hasUnitAccess,
 } from "@/lib/permissions";
+import {
+  canAccessOrBookRoom,
+  logSecurityAudit,
+  minimizeReservationForScope,
+  PRIVATE_NO_STORE_HEADERS,
+  resolveUserScope,
+  sanitizeRoomForScope,
+} from "@/lib/policy";
 import { computeExamCapacity } from "@/lib/services/rooms";
 
 export async function GET(
@@ -81,65 +89,40 @@ export async function GET(
 
   if (!room) return NextResponse.json({ error: "Room not found" }, { status: 404 });
 
-  if (user.role === "STUDENT") {
-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-  } else if (user.role === "RECTORATE") {
-    if (room.ownerScope !== "RECTORATE") {
-      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-    }
-  } else if (user.role === "FACULTY" || user.role === "FACULTY_ROOM_MANAGER") {
-    if (room.ownerScope === "RECTORATE" || room.facultyId !== user.facultyId) {
-      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-    }
-  } else if (
-    user.role === "MAINTENANCE_MANAGER" ||
-    user.role === "MAINTENANCE_AGENT" ||
-    user.role === "ATS_STAFF"
-  ) {
-    if (!isWithinMaintenanceScope(user, room)) {
-      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-    }
-  } else if (user.role === "DEPT_HEAD" || user.role === "LAB_DIRECTOR") {
-    const hasPublishedShared = room.semesterAllocations.some(
-      (a) =>
-        a.status === "PUBLISHED" &&
-        a.semester.status !== "DRAFT" &&
-        ((!a.isShared && a.assignedUnitId === user.unitId) ||
-          (a.isShared && a.sharedSlots.some((s) => s.unitId === user.unitId)))
-    );
-    if (room.responsibleUnitId !== user.unitId && !hasPublishedShared) {
-      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-    }
-  } else if (user.role === "TEACHER") {
-    if (room.status === "INACTIVE") {
-      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-    }
+  const scope = await resolveUserScope(user);
+  const accessCheck = await canAccessOrBookRoom(scope, room);
+  const hiddenForTeacher = user.role === "TEACHER" && room.status === "INACTIVE";
+  if (!accessCheck.allowed || hiddenForTeacher) {
+    await logSecurityAudit({
+      actorId: user.id,
+      action: "ACCESS_DENIED",
+      entityType: "Room",
+      entityId: room.id,
+      scopeSummary: `${user.role}:${scope.facultyId ?? "none"}`,
+      reason: accessCheck.reason || "Inactive or out-of-scope room",
+    });
+    return NextResponse.json({ error: "Room not found" }, { status: 404 });
   }
 
   const visibleReservations = room.reservations
     .filter((r) => canReadReservation(user, { requesterId: r.requesterId, status: r.status, room }))
-    .map((r) => r);
+    .map((r) => minimizeReservationForScope({ ...r, room }, scope));
 
   const showCosts = canViewMaintenanceCosts(user, room);
+  const isAgent = user.role === "MAINTENANCE_AGENT" || user.role === "ATS_STAFF";
   const canReadMaintenanceList =
     user.role === "MAINTENANCE_MANAGER" ||
-    user.role === "MAINTENANCE_AGENT" ||
-    user.role === "ATS_STAFF" ||
     user.role === "FACULTY" ||
     user.role === "FACULTY_ROOM_MANAGER" ||
-    user.role === "RECTORATE" ||
-    (user.role === "DEPT_HEAD" && room.responsibleUnitId === user.unitId) ||
-    (user.role === "LAB_DIRECTOR" && room.responsibleUnitId === user.unitId);
+    (user.role === "RECTORATE" && room.ownerScope === "RECTORATE") ||
+    (user.role === "DEPT_HEAD" && hasUnitAccess(user, room.responsibleUnitId)) ||
+    (user.role === "LAB_DIRECTOR" && hasUnitAccess(user, room.responsibleUnitId));
 
-  const maintenanceTickets = (canReadMaintenanceList
-    ? room.maintenanceTickets
-    : room.maintenanceTickets.filter((t) => t.reporterId === user.id)
-  ).map((t) => ({
-    ...t,
-    quoteAmount: showCosts ? t.quoteAmount : null,
-    actualCost: showCosts ? t.actualCost : null,
-    r7Decision: showCosts ? t.r7Decision : null,
-  }));
+  const rawTickets = isAgent
+    ? room.maintenanceTickets.filter((t) => t.assignedAgentId === user.id)
+    : canReadMaintenanceList
+      ? room.maintenanceTickets
+      : room.maintenanceTickets.filter((t) => t.reporterId === user.id);
 
   const canAlloc = canAllocateRoom(user, room).allowed;
   const facultyDepartments =
@@ -150,7 +133,8 @@ export async function GET(
         })
       : [];
 
-  const canBook = canRequestUsageType(user, "REGULAR_CLASS", room).allowed;
+  const canBook =
+    canRequestUsageType(user, "REGULAR_CLASS", room).allowed && accessCheck.allowed;
 
   const filteredSemesterAllocations = canManageRoomRegister(user, room)
     ? room.semesterAllocations
@@ -159,17 +143,17 @@ export async function GET(
         .map((a) => ({
           ...a,
           sharedSlots:
-            user.role === "DEPT_HEAD" || user.role === "LAB_DIRECTOR"
-              ? a.sharedSlots.filter((s) => s.unitId === user.unitId)
+            user.role === "DEPT_HEAD" || user.role === "LAB_DIRECTOR" || user.role === "TEACHER"
+              ? a.sharedSlots.filter((s) => scope.activeUnitIds.includes(s.unitId))
               : a.sharedSlots,
         }));
 
-  return NextResponse.json({
-    room: {
+  const sanitized = sanitizeRoomForScope(
+    {
       ...room,
       semesterAllocations: filteredSemesterAllocations,
       reservations: visibleReservations,
-      maintenanceTickets,
+      maintenanceTickets: rawTickets,
       canViewCosts: showCosts,
       canEdit: canEditRoomDetails(user, room),
       canManageRegister: canManageRoomRegister(user, room),
@@ -178,7 +162,10 @@ export async function GET(
       canBook,
       facultyDepartments,
     },
-  });
+    scope
+  );
+
+  return NextResponse.json({ room: sanitized }, { headers: PRIVATE_NO_STORE_HEADERS });
 }
 
 const updateRoomSchema = z.object({
@@ -211,7 +198,7 @@ export async function PATCH(
   if (!room) return NextResponse.json({ error: "Room not found" }, { status: 404 });
 
   if (!canEditRoomDetails(user, room)) {
-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    return NextResponse.json({ error: "Room not found" }, { status: 404 });
   }
 
   const body = await req.json().catch(() => null);

@@ -359,10 +359,14 @@ export function RoomDetailClient({ roomId, user }: { roomId: string; user?: Sess
             <span className="font-semibold text-[#111827]">
               {room.responsibleUnit ? pickName(room.responsibleUnit) : t("alloc.unallocated")}
             </span>
-            <span className="text-[#4B5563]">{t("common.staff")}</span>
-            <span className="font-semibold text-[#111827]">
-              {room.responsibleStaff?.fullName || "—"}
-            </span>
+            {room.responsibleStaff && (
+              <>
+                <span className="text-[#4B5563]">{t("common.staff")}</span>
+                <span className="font-semibold text-[#111827]">
+                  {room.responsibleStaff.fullName}
+                </span>
+              </>
+            )}
             <span className="text-[#4B5563]">{t("prop.area")}</span>
             <span className="font-semibold text-[#111827] ltr-code">{room.areaSqm} m²</span>
             <span className="text-[#4B5563]">{t("prop.condition")}</span>
@@ -371,7 +375,7 @@ export function RoomDetailClient({ roomId, user }: { roomId: string; user?: Sess
           <div className="pt-3 border-t border-[#E2E5EA]">
             <div className="text-xs font-semibold text-[#4B5563] mb-2">{t("common.equipment")}</div>
             <div className="flex flex-wrap gap-1.5">
-              {room.facilities.map((f) => (
+              {(room.facilities ?? []).map((f) => (
                 <span
                   key={f}
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#F1F3F5] text-[#111827] text-xs font-medium"
@@ -382,30 +386,34 @@ export function RoomDetailClient({ roomId, user }: { roomId: string; user?: Sess
               ))}
             </div>
           </div>
-          <div className="pt-3 border-t border-[#E2E5EA] flex flex-wrap gap-2">
-            <a
-              href={`/api/reports/export?doc=D-01&roomId=${room.id}&locale=${locale}`}
-              className="px-2.5 py-1.5 rounded-lg border border-[#CBD2DC] bg-white hover:bg-[#F9FAFB] text-xs font-semibold text-[#111827]"
-            >
-              D-01 Fiche PDF
-            </a>
-            <a
-              href={`/api/reports/export?doc=D-02&roomId=${room.id}&locale=${locale}`}
-              className="px-2.5 py-1.5 rounded-lg border border-[#CBD2DC] bg-white hover:bg-[#F9FAFB] text-xs font-semibold text-[#111827]"
-            >
-              D-02 Planning PDF
-            </a>
-          </div>
+          {["RECTORATE", "FACULTY", "FACULTY_ROOM_MANAGER", "DEPT_HEAD", "ATS_STAFF"].includes(
+            user?.role || ""
+          ) && (
+            <div className="pt-3 border-t border-[#E2E5EA] flex flex-wrap gap-2">
+              <a
+                href={`/api/reports/export?doc=D-01&roomId=${room.id}&locale=${locale}`}
+                className="px-2.5 py-1.5 rounded-lg border border-[#CBD2DC] bg-white hover:bg-[#F9FAFB] text-xs font-semibold text-[#111827]"
+              >
+                D-01 Fiche PDF
+              </a>
+              <a
+                href={`/api/reports/export?doc=D-02&roomId=${room.id}&locale=${locale}`}
+                className="px-2.5 py-1.5 rounded-lg border border-[#CBD2DC] bg-white hover:bg-[#F9FAFB] text-xs font-semibold text-[#111827]"
+              >
+                D-02 Planning PDF
+              </a>
+            </div>
+          )}
         </SurfaceCard>
 
         <div className="lg:col-span-2 space-y-6">
           <SurfaceCard className="p-5">
             <h2 className="font-bold text-[#111827] mb-3">{t("rooms.upcomingReservations")}</h2>
-            {room.reservations.length === 0 ? (
+            {(room.reservations ?? []).length === 0 ? (
               <p className="text-sm text-[#4B5563] py-4">{t("common.noResults")}</p>
             ) : (
               <ul className="divide-y divide-[#E2E5EA] text-sm">
-                {room.reservations.map((r) => (
+                {(room.reservations ?? []).map((r) => (
                   <li key={r.id} className="py-3 flex items-center justify-between gap-3">
                     <div className="min-w-0">
                       <Link
@@ -415,8 +423,10 @@ export function RoomDetailClient({ roomId, user }: { roomId: string; user?: Sess
                         {r.purpose}
                       </Link>
                       <div className="text-xs text-[#4B5563] mt-0.5">
-                        <span className="ltr-code font-medium">{r.referenceCode}</span> ·{" "}
-                        {r.requester.fullName} ·{" "}
+                        {r.referenceCode ? (
+                          <><span className="ltr-code font-medium">{r.referenceCode}</span> · </>
+                        ) : null}
+                        {r.requester?.fullName ? `${r.requester.fullName} · ` : ""}
                         <span className="ltr-code">
                           {new Date(r.startTime).toLocaleString(locale, {
                             dateStyle: "short",
@@ -433,11 +443,11 @@ export function RoomDetailClient({ roomId, user }: { roomId: string; user?: Sess
             )}
           </SurfaceCard>
 
-          {room.allocationHistories.length > 0 && (
+          {(room.allocationHistories ?? []).length > 0 && (
             <SurfaceCard className="p-5">
               <h2 className="font-bold text-[#111827] mb-3">{t("alloc.history")}</h2>
               <ul className="divide-y divide-[#E2E5EA] text-xs">
-                {room.allocationHistories.map((h) => (
+                {(room.allocationHistories ?? []).map((h) => (
                   <li key={h.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <span className="font-semibold text-[#111827]">
@@ -466,11 +476,11 @@ export function RoomDetailClient({ roomId, user }: { roomId: string; user?: Sess
               <Wrench className="w-4 h-4 text-[#D97706]" />
               <span>{t("rooms.maintenanceHistory")}</span>
             </h2>
-            {room.maintenanceTickets.length === 0 ? (
+            {(room.maintenanceTickets ?? []).length === 0 ? (
               <p className="text-sm text-[#4B5563] py-4">{t("common.noResults")}</p>
             ) : (
               <ul className="divide-y divide-[#E2E5EA] text-sm">
-                {room.maintenanceTickets.map((mt) => (
+                {(room.maintenanceTickets ?? []).map((mt) => (
                   <li key={mt.id} className="py-3 flex items-center justify-between gap-3">
                     <div className="min-w-0">
                       <Link

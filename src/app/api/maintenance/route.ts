@@ -8,6 +8,12 @@ import {
   canReportFault,
   canViewMaintenanceCosts,
 } from "@/lib/permissions";
+import {
+  minimizeMaintenanceTicket,
+  PRIVATE_NO_STORE_HEADERS,
+  resolveUserScope,
+  scopedTicketWhere,
+} from "@/lib/policy";
 import { saveUploadedFile } from "@/lib/storage";
 import { createMaintenanceTicket } from "@/lib/services/maintenance";
 
@@ -15,32 +21,13 @@ export async function GET(req: NextRequest) {
   const user = await getSessionUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  const scope = req.nextUrl.searchParams.get("scope") || "all";
+  const reqScope = req.nextUrl.searchParams.get("scope") || "all";
+  const scope = await resolveUserScope(user);
 
-  let where: Prisma.MaintenanceTicketWhereInput = {};
-  if (scope === "mine" || user.role === "STUDENT" || user.role === "TEACHER") {
-    where = { reporterId: user.id };
-  } else if (user.role === "RECTORATE") {
-    where = {};
-  } else if (
-    user.role === "MAINTENANCE_MANAGER" ||
-    user.role === "MAINTENANCE_AGENT" ||
-    user.role === "ATS_STAFF"
-  ) {
-    where =
-      user.unitType === "RECTORATE"
-        ? { room: { ownerScope: "RECTORATE" } }
-        : { room: { facultyId: user.facultyId || "__none__" } };
-  } else if (user.role === "FACULTY" || user.role === "FACULTY_ROOM_MANAGER") {
-    where = { room: { facultyId: user.facultyId || "__none__" } };
-  } else if (user.role === "DEPT_HEAD" || user.role === "LAB_DIRECTOR") {
-    where = {
-      OR: [
-        { reporterId: user.id },
-        { room: { responsibleUnitId: user.unitId || "__none__" } },
-      ],
-    };
-  }
+  const where: Prisma.MaintenanceTicketWhereInput =
+    reqScope === "mine"
+      ? { reporterId: user.id }
+      : scopedTicketWhere(scope);
 
   const tickets = await prisma.maintenanceTicket.findMany({
     where,
@@ -72,17 +59,21 @@ export async function GET(req: NextRequest) {
 
   const sanitized = filtered.map((t) => {
     const showCost = canViewMaintenanceCosts(user, t.room);
-    return {
-      ...t,
-      quoteAmount: showCost ? t.quoteAmount : null,
-      actualCost: showCost ? t.actualCost : null,
-      r7Decision: showCost ? t.r7Decision : null,
-      canManage: canManageMaintenance(user, t.room),
-      canViewCosts: showCost,
-    };
+    const min = minimizeMaintenanceTicket(
+      {
+        ...t,
+        quoteAmount: showCost ? t.quoteAmount : null,
+        actualCost: showCost ? t.actualCost : null,
+        r7Decision: showCost ? t.r7Decision : null,
+        canManage: canManageMaintenance(user, t.room),
+        canViewCosts: showCost,
+      },
+      scope
+    );
+    return min;
   });
 
-  return NextResponse.json({ tickets: sanitized });
+  return NextResponse.json({ tickets: sanitized }, { headers: PRIVATE_NO_STORE_HEADERS });
 }
 
 export async function POST(req: NextRequest) {
@@ -132,9 +123,16 @@ export async function POST(req: NextRequest) {
 
     const file = form.get("photo");
     if (file && file instanceof File && file.size > 0) {
-      const arrayBuf = await file.arrayBuffer();
-      const saved = await saveUploadedFile("maintenance", file.name, Buffer.from(arrayBuf));
-      photoPath = saved.storagePath;
+      try {
+        const arrayBuf = await file.arrayBuffer();
+        const saved = await saveUploadedFile("maintenance", file.name, Buffer.from(arrayBuf));
+        photoPath = saved.storagePath;
+      } catch {
+        return NextResponse.json(
+          { error: "Only JPG, PNG, and WEBP image uploads are allowed" },
+          { status: 400 }
+        );
+      }
     }
   } else {
     const body = await req.json().catch(() => null);
@@ -161,6 +159,19 @@ export async function POST(req: NextRequest) {
       { error: "Room and description (min 3 chars) are required" },
       { status: 400 }
     );
+  }
+
+  if (inventoryItemId) {
+    const item = await prisma.inventoryItem.findUnique({
+      where: { id: inventoryItemId },
+      select: { currentRoomId: true },
+    });
+    if (!item || item.currentRoomId !== roomId) {
+      return NextResponse.json(
+        { error: "Inventory item does not belong to the selected room" },
+        { status: 400 }
+      );
+    }
   }
 
   const result = await createMaintenanceTicket(user, {

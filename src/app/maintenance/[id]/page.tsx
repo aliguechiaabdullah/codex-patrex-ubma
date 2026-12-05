@@ -1,6 +1,6 @@
+import { notFound } from "next/navigation";
 import { AuthenticatedPage, requireAuthenticatedUser } from "@/components/AuthenticatedPage";
 import { MaintenanceDetailClient } from "@/components/MaintenanceDetailClient";
-import { AccessDeniedCard } from "@/components/AccessDeniedCard";
 import { prisma } from "@/lib/prisma";
 import { canReadMaintenanceTicket } from "@/lib/permissions";
 
@@ -12,8 +12,10 @@ export default async function MaintenanceDetailPage({ params }: { params: Promis
     where: { id },
     select: {
       reporterId: true,
+      assignedAgentId: true,
       room: {
         select: {
+          ownerScope: true,
           facultyId: true,
           responsibleUnitId: true,
           responsibleStaffId: true,
@@ -22,11 +24,13 @@ export default async function MaintenanceDetailPage({ params }: { params: Promis
     },
   });
 
-  const allowed = ticket ? canReadMaintenanceTicket(user, ticket) : user.role !== "RECTORATE";
+  if (!ticket || !canReadMaintenanceTicket(user, ticket)) {
+    notFound();
+  }
 
   return (
     <AuthenticatedPage user={user}>
-      {allowed ? <MaintenanceDetailClient ticketId={id} /> : <AccessDeniedCard />}
+      <MaintenanceDetailClient ticketId={id} />
     </AuthenticatedPage>
   );
 }

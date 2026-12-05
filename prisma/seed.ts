@@ -89,6 +89,7 @@ export async function runSeed() {
     prisma.building.deleteMany(),
     prisma.apiClient.deleteMany(),
     prisma.systemSettings.deleteMany(),
+    prisma.departmentMembership.deleteMany(),
     prisma.user.deleteMany(),
     prisma.organizationalUnit.deleteMany(),
     prisma.faculty.deleteMany(),
@@ -332,6 +333,21 @@ export async function runSeed() {
       },
     }),
   ]);
+
+  await prisma.departmentMembership.createMany({
+    data: [
+      { userId: uRectorate.id, unitId: unitByCode.get("RECTORATE-CENTRAL")!.id, membershipRole: "MANAGER", isPrimary: true, isActive: true },
+      { userId: uFaculty.id, unitId: unitByCode.get("FAC-TEC-ADMIN")!.id, membershipRole: "MANAGER", isPrimary: true, isActive: true },
+      { userId: uRoomMgr.id, unitId: unitByCode.get("SVC-PAT-TEC")!.id, membershipRole: "MANAGER", isPrimary: true, isActive: true },
+      { userId: uMaintMgr.id, unitId: unitByCode.get("SVC-PAT-TEC")!.id, membershipRole: "STAFF", isPrimary: true, isActive: true },
+      { userId: uMaintAgent.id, unitId: unitByCode.get("SVC-PAT-TEC")!.id, membershipRole: "STAFF", isPrimary: true, isActive: true },
+      { userId: uDeptInfo.id, unitId: unitByCode.get("DEPT-INFO")!.id, membershipRole: "DEPT_HEAD", isPrimary: true, isActive: true },
+      { userId: uDeptMeca.id, unitId: unitByCode.get("DEPT-MECA")!.id, membershipRole: "DEPT_HEAD", isPrimary: true, isActive: true },
+      { userId: uLabDir.id, unitId: unitByCode.get("LRI-INFO")!.id, membershipRole: "LAB_MEMBER", isPrimary: true, isActive: true },
+      { userId: uTeacher1.id, unitId: unitByCode.get("DEPT-INFO")!.id, membershipRole: "TEACHER", isPrimary: true, isActive: true },
+      { userId: uTeacher2.id, unitId: unitByCode.get("DEPT-MECA")!.id, membershipRole: "TEACHER", isPrimary: true, isActive: true },
+    ],
+  });
 
   // 5. Tariffs
   const tariffs: Array<{ roomType: RoomType; hourlyRateDzd: number }> = [

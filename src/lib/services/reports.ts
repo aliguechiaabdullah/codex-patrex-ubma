@@ -15,6 +15,7 @@ import { canViewMaintenanceCosts, type SessionUser } from "../permissions";
 import { t } from "../i18n/translations";
 import type { Locale } from "../i18n/types";
 import { getDateKeyInZone, getSystemSettings } from "./reservations";
+import { getActiveUnitIdsFromUser } from "../policy";
 
 export interface TimeInterval {
   start: number;
@@ -649,23 +650,26 @@ export async function computeCampusAnalyticsDashboard(params: {
     : isFacultyScopedRole
       ? user.facultyId || "__none__"
       : params.facultyId || null;
-  const forcedUnitId = params.systemWideAggregate
-    ? null
-    : user.role === "DEPT_HEAD" || user.role === "LAB_DIRECTOR"
-      ? user.unitId || "__none__"
+  const activeUnitIds =
+    !params.systemWideAggregate && (user.role === "DEPT_HEAD" || user.role === "LAB_DIRECTOR")
+      ? getActiveUnitIdsFromUser(user)
+      : [];
+  const forcedUnitId =
+    !params.systemWideAggregate && (user.role === "DEPT_HEAD" || user.role === "LAB_DIRECTOR")
+      ? activeUnitIds[0] || "__none__"
       : null;
 
   const [allFaculties, allBuildings, tariffs] = await Promise.all([
     prisma.faculty.findMany({
-      where: forcedFacultyId && isFacultyScopedRole
-        ? { id: forcedFacultyId }
-        : {},
+      where: forcedFacultyId ? { id: forcedFacultyId } : {},
       orderBy: { code: "asc" },
     }),
     prisma.building.findMany({
       where: {
         ...(forcedFacultyId ? { facultyId: forcedFacultyId } : {}),
-        ...(forcedUnitId ? { rooms: { some: { responsibleUnitId: forcedUnitId } } } : {}),
+        ...(forcedUnitId
+          ? { rooms: { some: { responsibleUnitId: { in: activeUnitIds.length > 0 ? activeUnitIds : ["__none__"] } } } }
+          : {}),
       },
       include: { faculty: { select: { code: true } } },
       orderBy: { code: "asc" },
@@ -678,11 +682,26 @@ export async function computeCampusAnalyticsDashboard(params: {
   );
 
   // If buildingId passed outside permitted scope, intersection yields zero rooms (server-enforced!)
-  const roomWhere = {
-    status: { not: "INACTIVE" as const },
-    ...(forcedFacultyId ? { facultyId: forcedFacultyId } : {}),
-    ...(forcedUnitId ? { responsibleUnitId: forcedUnitId } : {}),
-    ...(params.buildingId ? { buildingId: params.buildingId } : {}),
+  const deniedRoleForOccupancy =
+    user.role === "STUDENT" ||
+    user.role === "TEACHER" ||
+    user.role === "MAINTENANCE_AGENT" ||
+    user.role === "DEVELOPER";
+
+  const roomWhere = deniedRoleForOccupancy
+    ? { id: "__denied__" }
+    : {
+        status: { not: "INACTIVE" as const },
+        ...(forcedFacultyId ? { facultyId: forcedFacultyId } : {}),
+        ...(forcedUnitId
+          ? {
+              OR: [
+                { responsibleUnitId: { in: activeUnitIds.length > 0 ? activeUnitIds : ["__none__"] } },
+                { sharedSlots: { some: { unitId: { in: activeUnitIds.length > 0 ? activeUnitIds : ["__none__"] }, semester: { status: "PUBLISHED" as const } } } },
+              ],
+            }
+          : {}),
+        ...(params.buildingId ? { buildingId: params.buildingId } : {}),
     ...(params.roomType ? { type: params.roomType } : {}),
   };
 
@@ -821,19 +840,21 @@ export async function computeCampusAnalyticsDashboard(params: {
           select: { id: true, nextInspectionDate: true, reminderDaysBefore: true },
         })
       : Promise.resolve([]),
-    prisma.conditionFinding.findMany({
-      where: {
-        OR: [{ isMajor: true }, { category: { in: ["SAFETY", "ACCESSIBILITY"] } }],
-        ...(forcedFacultyId ? { building: { facultyId: forcedFacultyId } } : {}),
-        ...(params.buildingId ? { buildingId: params.buildingId } : {}),
-        ...(forcedUnitId ? { OR: [{ room: { responsibleUnitId: forcedUnitId } }, { roomId: null, building: { rooms: { some: { responsibleUnitId: forcedUnitId } } } }] } : {}),
-      },
-      include: {
-        building: { select: { id: true, code: true, name: true, nameEn: true, nameAr: true } },
-        room: { select: { code: true } },
-      },
-      orderBy: [{ priority: "desc" }, { createdAt: "desc" }],
-    }),
+    isAggregateOnly
+      ? Promise.resolve([])
+      : prisma.conditionFinding.findMany({
+          where: {
+            OR: [{ isMajor: true }, { category: { in: ["SAFETY", "ACCESSIBILITY"] } }],
+            ...(forcedFacultyId ? { building: { facultyId: forcedFacultyId } } : {}),
+            ...(params.buildingId ? { buildingId: params.buildingId } : {}),
+            ...(forcedUnitId ? { room: { responsibleUnitId: { in: activeUnitIds.length > 0 ? activeUnitIds : ["__none__"] } } } : {}),
+          },
+          include: {
+            building: { select: { id: true, code: true, name: true, nameEn: true, nameAr: true } },
+            room: { select: { code: true } },
+          },
+          orderBy: [{ priority: "desc" }, { createdAt: "desc" }],
+        }),
   ]);
 
   const exceptionsByDate = new Map<string, typeof exceptions>();

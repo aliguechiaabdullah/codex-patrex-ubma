@@ -16,12 +16,20 @@ export function resolveStoragePath(relativePath: string): string {
   return resolved;
 }
 
+const ALLOWED_EXT_BY_SUBFOLDER: Record<"maintenance" | "plans", Set<string>> = {
+  maintenance: new Set([".jpg", ".jpeg", ".png", ".webp"]),
+  plans: new Set([".pdf", ".dwg"]),
+};
+
 export async function saveUploadedFile(
   subfolder: "maintenance" | "plans",
   originalName: string,
   buffer: Buffer
 ): Promise<{ storagePath: string; fileName: string; fileSize: number }> {
   const ext = path.extname(originalName).toLowerCase().replace(/[^a-z0-9.]/g, "");
+  if (!ALLOWED_EXT_BY_SUBFOLDER[subfolder].has(ext)) {
+    throw new Error(`Unsupported file extension ${ext} for ${subfolder}`);
+  }
   const safeBase = path
     .basename(originalName, path.extname(originalName))
     .replace(/[^a-zA-Z0-9_-]/g, "_")

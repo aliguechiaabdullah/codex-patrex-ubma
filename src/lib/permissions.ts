@@ -1,5 +1,19 @@
 import { OwnerScope, ReservationStatus, UnitType, UsageType, UserRole } from "@prisma/client";
 
+export interface ActiveDepartmentMembership {
+  id: string;
+  unitId: string;
+  unitCode: string;
+  unitName: string;
+  unitType: UnitType;
+  facultyId: string;
+  facultyCode: string;
+  membershipRole: string;
+  isPrimary: boolean;
+  startDate: string | null;
+  endDate: string | null;
+}
+
 export interface SessionUser {
   id: string;
   email: string;
@@ -12,6 +26,8 @@ export interface SessionUser {
   facultyId: string | null;
   facultyCode: string | null;
   locale: string;
+  unitIds?: string[];
+  memberships?: ActiveDepartmentMembership[];
 }
 
 export interface RoomScopeTarget {
@@ -56,7 +72,7 @@ export function isSameFacultyRoom(user: SessionUser, room: RoomScopeTarget): boo
  */
 export function isWithinMaintenanceScope(user: SessionUser, room: RoomScopeTarget): boolean {
   if (!isMaintenanceRole(user.role)) return false;
-  if (user.unitType === "RECTORATE" && room.ownerScope === "RECTORATE") return true;
+  if (user.unitType === "RECTORATE") return room.ownerScope === "RECTORATE";
   return isSameFacultyRoom(user, room);
 }
 
@@ -239,6 +255,14 @@ export function canRequestUsageType(
  * - Unassigned faculty room/slot (FACULTY, unitId === null): FACULTY_ROOM_MANAGER of that faculty validates
  * - Safeguard: actor cannot approve their own booking request (requesterId === actor.id -> forbidden)
  */
+export function hasUnitAccess(user: SessionUser, unitId: string | null | undefined): boolean {
+  if (!unitId || user.role === "STUDENT" || user.role === "DEVELOPER") return false;
+  if (Array.isArray(user.unitIds) && user.unitIds.length > 0) {
+    return user.unitIds.includes(unitId);
+  }
+  return user.unitId !== null && user.unitId === unitId;
+}
+
 export function canActAsResolvedRoomManager(
   actor: SessionUser,
   managerTarget: {
@@ -259,9 +283,7 @@ export function canActAsResolvedRoomManager(
   }
 
   if (managerTarget.kind === "DEPT_HEAD") {
-    return actor.role === "DEPT_HEAD" &&
-      actor.unitId !== null &&
-      actor.unitId === managerTarget.unitId
+    return actor.role === "DEPT_HEAD" && hasUnitAccess(actor, managerTarget.unitId)
       ? { allowed: true }
       : { allowed: false, reasonKey: "errors.forbidden" };
   }
@@ -287,7 +309,7 @@ export function canApproveReservation(
     return user.role === "RECTORATE";
   }
   if (room.responsibleUnitId) {
-    return user.role === "DEPT_HEAD" && user.unitId === room.responsibleUnitId;
+    return user.role === "DEPT_HEAD" && hasUnitAccess(user, room.responsibleUnitId);
   }
   return user.role === "FACULTY_ROOM_MANAGER" && isSameFacultyRoom(user, room);
 }
@@ -337,7 +359,7 @@ export function canReadReservation(
     return isSameFacultyRoom(user, reservation.room);
   }
   if (user.role === "DEPT_HEAD" || user.role === "LAB_DIRECTOR") {
-    return user.unitId !== null && reservation.room.responsibleUnitId === user.unitId;
+    return hasUnitAccess(user, reservation.room.responsibleUnitId);
   }
   return false;
 }
@@ -384,16 +406,27 @@ export function canManageMaintenance(user: SessionUser, room: RoomScopeTarget): 
 
 export function canReadMaintenanceTicket(
   user: SessionUser,
-  ticket: { reporterId: string; room: RoomScopeTarget }
+  ticket: { reporterId: string; assignedAgentId?: string | null; room: RoomScopeTarget }
 ): boolean {
-  if (ticket.reporterId === user.id) return true;
-  if (user.role === "RECTORATE") return true;
-  if (isMaintenanceRole(user.role)) return isWithinMaintenanceScope(user, ticket.room);
+  if (user.role === "DEVELOPER" || isUnresolvedLegacyAts(user.role)) return false;
+  if (user.role === "STUDENT" || user.role === "TEACHER") {
+    return ticket.reporterId === user.id;
+  }
+  if (user.role === "MAINTENANCE_AGENT") {
+    if (!isWithinMaintenanceScope(user, ticket.room)) return false;
+    return ticket.assignedAgentId === user.id || ticket.reporterId === user.id;
+  }
+  if (user.role === "MAINTENANCE_MANAGER") {
+    return isWithinMaintenanceScope(user, ticket.room);
+  }
+  if (user.role === "RECTORATE") {
+    return ticket.reporterId === user.id || ticket.room.ownerScope === "RECTORATE";
+  }
   if (user.role === "FACULTY" || user.role === "FACULTY_ROOM_MANAGER") {
     return isSameFacultyRoom(user, ticket.room);
   }
   if (user.role === "DEPT_HEAD" || user.role === "LAB_DIRECTOR") {
-    return user.unitId !== null && ticket.room.responsibleUnitId === user.unitId;
+    return ticket.reporterId === user.id || hasUnitAccess(user, ticket.room.responsibleUnitId);
   }
   return false;
 }
@@ -405,9 +438,8 @@ export function canViewMaintenanceCosts(user: SessionUser, room?: RoomScopeTarge
   if (user.role === "FACULTY") {
     return room ? isSameFacultyRoom(user, room) : true;
   }
-  if (user.role === "RECTORATE") return true;
-  if (user.role === "DEPT_HEAD" || user.role === "LAB_DIRECTOR") {
-    return room ? user.unitId !== null && room.responsibleUnitId === user.unitId : true;
+  if (user.role === "RECTORATE") {
+    return room ? room.ownerScope === "RECTORATE" : true;
   }
   return false;
 }
@@ -422,8 +454,15 @@ export function canViewReports(user: SessionUser): boolean {
     user.role === "RECTORATE" ||
     user.role === "FACULTY" ||
     user.role === "FACULTY_ROOM_MANAGER" ||
-    user.role === "DEPT_HEAD" ||
-    user.role === "MAINTENANCE_MANAGER"
+    user.role === "DEPT_HEAD"
+  );
+}
+
+export function canViewMaintenanceAnalytics(user: SessionUser): boolean {
+  return (
+    user.role === "MAINTENANCE_MANAGER" ||
+    user.role === "FACULTY" ||
+    user.role === "RECTORATE"
   );
 }
 
@@ -479,7 +518,7 @@ export function isWithinRoomScope(user: SessionUser, room: RoomScopeTarget): boo
   }
   if (isMaintenanceRole(user.role)) return isWithinMaintenanceScope(user, room);
   if (user.role === "DEPT_HEAD" || user.role === "LAB_DIRECTOR") {
-    return user.unitId !== null && room.responsibleUnitId === user.unitId;
+    return hasUnitAccess(user, room.responsibleUnitId);
   }
   return false;
 }
@@ -496,7 +535,7 @@ export function canBrowseDepartmentRooms(
   user: SessionUser,
   department: { id: string; facultyId: string; type: UnitType }
 ): boolean {
-  if (user.role === "STUDENT" || user.role === "RECTORATE") return false;
+  if (user.role === "STUDENT" || user.role === "RECTORATE" || user.role === "DEVELOPER") return false;
   if (isMaintenanceRole(user.role) || isUnresolvedLegacyAts(user.role)) {
     if (user.unitType === "RECTORATE") return false;
     return (
@@ -505,8 +544,8 @@ export function canBrowseDepartmentRooms(
       user.facultyId === department.facultyId
     );
   }
-  if (user.role === "DEPT_HEAD" || user.role === "LAB_DIRECTOR") {
-    return user.unitId !== null && user.unitId === department.id;
+  if (user.role === "DEPT_HEAD" || user.role === "LAB_DIRECTOR" || user.role === "TEACHER") {
+    return hasUnitAccess(user, department.id);
   }
   if (user.role === "FACULTY" || user.role === "FACULTY_ROOM_MANAGER") {
     return (
@@ -515,25 +554,23 @@ export function canBrowseDepartmentRooms(
       user.facultyId === department.facultyId
     );
   }
-  // TEACHER can browse requestable department rooms across university
-  return department.type === "DEPARTMENT";
+  return false;
 }
 
 export function canViewUnassignedRoomsNav(user: SessionUser): boolean {
-  if (user.role === "STUDENT" || user.role === "RECTORATE") return false;
-  if (user.role === "DEPT_HEAD" || user.role === "LAB_DIRECTOR") return false;
+  if (user.role === "STUDENT" || user.role === "RECTORATE" || user.role === "DEVELOPER") return false;
+  if (user.role === "DEPT_HEAD" || user.role === "LAB_DIRECTOR" || user.role === "TEACHER") return false;
   if (isMaintenanceRole(user.role) || isUnresolvedLegacyAts(user.role)) {
     return user.unitType !== "RECTORATE" && user.facultyId !== null;
   }
   if (user.role === "FACULTY" || user.role === "FACULTY_ROOM_MANAGER") {
     return user.facultyId !== null;
   }
-  // TEACHER can request unassigned faculty rooms (subject to room/slot availability)
-  return user.role === "TEACHER";
+  return false;
 }
 
 export function canViewCentralRoomsNav(user: SessionUser): boolean {
-  if (user.role === "RECTORATE" || user.role === "TEACHER") return true;
+  if (user.role === "RECTORATE") return true;
   if (isMaintenanceRole(user.role) || isUnresolvedLegacyAts(user.role)) {
     return user.unitType === "RECTORATE";
   }

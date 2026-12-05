@@ -73,13 +73,27 @@ export async function GET(req: NextRequest) {
     });
   }
 
+  const {
+    canViewReservationIdentity,
+    PRIVATE_NO_STORE_HEADERS,
+    resolveUserScope,
+    scopedRoomWhere,
+    scopedTicketWhere,
+  } = await import("@/lib/policy");
+  const scope = await resolveUserScope(user);
+
   const rooms = await prisma.room.findMany({
     where: {
-      status: { not: "INACTIVE" },
-      ...(facultyId ? { facultyId } : {}),
-      ...(buildingId ? { buildingId } : {}),
-      ...(roomId ? { id: roomId } : {}),
-      ...(ownerScope ? { ownerScope } : {}),
+      AND: [
+        scopedRoomWhere(scope),
+        {
+          status: { not: "INACTIVE" },
+          ...(facultyId ? { facultyId } : {}),
+          ...(buildingId ? { buildingId } : {}),
+          ...(roomId ? { id: roomId } : {}),
+          ...(ownerScope ? { ownerScope } : {}),
+        },
+      ],
     },
     select: {
       id: true,
@@ -117,7 +131,7 @@ export async function GET(req: NextRequest) {
     scheduleExceptions,
     derogations,
   ] = await Promise.all([
-    roomIds.length > 0
+    roomIds.length > 0 && user.role !== "MAINTENANCE_AGENT" && user.role !== "MAINTENANCE_MANAGER"
       ? prisma.reservation.findMany({
           where: {
             roomId: { in: roomIds },
@@ -144,10 +158,15 @@ export async function GET(req: NextRequest) {
     roomIds.length > 0
       ? prisma.maintenanceTicket.findMany({
           where: {
-            roomId: { in: roomIds },
-            status: { in: ["SCHEDULED", "IN_PROGRESS", "ACCEPTED"] },
-            scheduledStart: { lt: to },
-            scheduledEnd: { gt: from },
+            AND: [
+              scopedTicketWhere(scope),
+              {
+                roomId: { in: roomIds },
+                status: { in: ["SCHEDULED", "IN_PROGRESS", "ACCEPTED"] },
+                scheduledStart: { lt: to },
+                scheduledEnd: { gt: from },
+              },
+            ],
           },
           select: {
             id: true,
@@ -215,16 +234,7 @@ export async function GET(req: NextRequest) {
     })
     .map((r) => {
       const isOwn = r.requesterId === user.id;
-      const isSameFacultyManager =
-        (user.role === "FACULTY" || user.role === "FACULTY_ROOM_MANAGER") &&
-        user.facultyId === r.room.facultyId;
-      const isDeptManager =
-        (user.role === "DEPT_HEAD" || user.role === "LAB_DIRECTOR") &&
-        user.unitId === r.room.responsibleUnitId;
-      const isCentralManager = user.role === "RECTORATE" && r.room.ownerScope === "RECTORATE";
-
-      const hasFullDetailAccess =
-        isOwn || isSameFacultyManager || isDeptManager || isCentralManager;
+      const hasFullDetailAccess = canViewReservationIdentity(r, scope);
 
       if (r.status === "REQUESTED" && !hasFullDetailAccess) {
         return null;
@@ -254,17 +264,17 @@ export async function GET(req: NextRequest) {
       return {
         id: r.id,
         kind: "RESERVATION" as const,
-        referenceCode: r.referenceCode,
+        referenceCode: null,
         roomId: r.roomId,
         startTime: r.startTime,
         endTime: r.endTime,
         purpose: null,
-        usageType: r.usageType,
-        isEmd: r.isEmd,
+        usageType: null,
+        isEmd: false,
         status: r.status,
-        usageStatus: r.usageStatus,
-        usageSource: r.usageSource,
-        sourceSystem: r.sourceSystem,
+        usageStatus: "UNKNOWN" as const,
+        usageSource: "NONE" as const,
+        sourceSystem: null,
         requesterName: null,
         isOwn: false,
         anonymized: true,
@@ -272,26 +282,33 @@ export async function GET(req: NextRequest) {
     })
     .filter((item): item is NonNullable<typeof item> => item !== null);
 
-  return NextResponse.json({
-    anonymous: false,
-    campusNow: campusNow.toISOString(),
-    timetableSlots: timetableGrid.slots,
-    semesters,
-    activeSemester,
-    openingDefaults: {
-      openingHour: sysSettings?.openingHour ?? "07:30",
-      closingHour: sysSettings?.closingHour ?? "18:30",
-      closedDays: sysSettings?.closedDays ?? [5, 6],
+  return NextResponse.json(
+    {
+      anonymous: false,
+      campusNow: campusNow.toISOString(),
+      timetableSlots: timetableGrid.slots,
+      semesters,
+      activeSemester,
+      openingDefaults: {
+        openingHour: sysSettings?.openingHour ?? "07:30",
+        closingHour: sysSettings?.closingHour ?? "18:30",
+        closedDays: sysSettings?.closedDays ?? [5, 6],
+      },
+      buildingSchedules,
+      scheduleExceptions,
+      derogations:
+        user.role === "FACULTY" || user.role === "RECTORATE"
+          ? derogations
+          : derogations.map((d) => ({ ...d, grantedBy: undefined })),
+      rooms,
+      events: sanitizedReservations,
+      maintenance: maintenanceTickets.map((m) => ({
+        ...m,
+        description: user.role === "TEACHER" ? "Maintenance" : m.description,
+        kind: "MAINTENANCE" as const,
+      })),
+      academicCalendar,
     },
-    buildingSchedules,
-    scheduleExceptions,
-    derogations,
-    rooms,
-    events: sanitizedReservations,
-    maintenance: maintenanceTickets.map((m) => ({
-      ...m,
-      kind: "MAINTENANCE" as const,
-    })),
-    academicCalendar,
-  });
+    { headers: PRIVATE_NO_STORE_HEADERS }
+  );
 }

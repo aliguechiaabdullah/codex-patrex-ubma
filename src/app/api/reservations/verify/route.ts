@@ -24,7 +24,6 @@ export async function GET(req: NextRequest) {
       valid: false,
       state: "CANCELLED",
       reservation: {
-        referenceCode: res.referenceCode,
         status: res.status,
         roomCode: res.room.code,
         roomName: res.room.name,
@@ -35,20 +34,15 @@ export async function GET(req: NextRequest) {
   }
 
   const now = new Date();
-  // Support optional test clock override only in non-prod if explicitly passed? Better: strictly check real time, and show exact window!
   if (now < res.startTime) {
     return NextResponse.json({
       valid: false,
       state: "NOT_YET_ACTIVE",
       reservation: {
-        referenceCode: res.referenceCode,
         status: res.status,
-        purpose: res.purpose,
-        usageType: res.usageType,
         roomCode: res.room.code,
         roomName: res.room.name,
         buildingName: res.room.building.name,
-        requesterName: res.requester.fullName,
         startTime: res.startTime,
         endTime: res.endTime,
       },
@@ -60,32 +54,27 @@ export async function GET(req: NextRequest) {
       valid: false,
       state: "EXPIRED",
       reservation: {
-        referenceCode: res.referenceCode,
         status: res.status,
-        purpose: res.purpose,
-        usageType: res.usageType,
         roomCode: res.room.code,
         roomName: res.room.name,
         buildingName: res.room.building.name,
-        requesterName: res.requester.fullName,
         startTime: res.startTime,
         endTime: res.endTime,
       },
     });
   }
 
+  // Active valid slot: show room & usage badge only without personal requester names
   return NextResponse.json({
     valid: true,
     state: "VALID",
     reservation: {
       referenceCode: res.referenceCode,
       status: res.status,
-      purpose: res.purpose,
       usageType: res.usageType,
       roomCode: res.room.code,
       roomName: res.room.name,
       buildingName: res.room.building.name,
-      requesterName: res.requester.fullName,
       startTime: res.startTime,
       endTime: res.endTime,
     },

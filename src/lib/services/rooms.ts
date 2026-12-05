@@ -1,6 +1,7 @@
 import { prisma } from "../prisma";
 import { canAllocateRoom, type SessionUser } from "../permissions";
 import { emitPatrexEvent } from "../events";
+import { logSecurityAudit, resolveUserScope } from "../policy";
 
 /**
  * Exam capacity rule (M1): defaults to 50% of nominal capacity rounded down via Math.floor.
@@ -77,6 +78,23 @@ export async function allocateRoom(params: {
       },
     });
     if (!room) {
+      return { ok: false, status: 404, code: "ROOM_NOT_FOUND", messageKey: "errors.roomNotFound" };
+    }
+
+    const scope = await resolveUserScope(params.actor);
+    const inActorRoomScope =
+      scope.hasCentralAccess && room.ownerScope === "RECTORATE"
+        ? true
+        : Boolean(scope.facultyId && room.facultyId === scope.facultyId);
+    if (!inActorRoomScope) {
+      await logSecurityAudit({
+        actorId: params.actor.id,
+        action: "ACCESS_DENIED",
+        entityType: "RoomAllocation",
+        entityId: room.id,
+        scopeSummary: `${params.actor.role}:${scope.facultyId ?? "none"}`,
+        reason: "Out-of-scope room allocation target",
+      });
       return { ok: false, status: 404, code: "ROOM_NOT_FOUND", messageKey: "errors.roomNotFound" };
     }
 

@@ -88,14 +88,14 @@ export function AppShell({
   const isStudent = user.role === "STUDENT";
   const canBook =
     !isStudent && !isMaintManager && !isMaintAgent;
-  const canReportFault = true;
+  const canReportFault = user.role !== "ATS_STAFF" && user.role !== "DEVELOPER";
 
   const mainNav = [
     { href: "/", label: t("nav.dashboard"), icon: LayoutDashboard },
-    { href: "/rooms", label: t("nav.rooms"), icon: DoorOpen },
+    ...(!isStudent ? [{ href: "/rooms", label: t("nav.rooms"), icon: DoorOpen }] : []),
     ...(canBook ? [{ href: "/reservations", label: t("nav.myReservations"), icon: CheckSquare }] : []),
     { href: "/calendar", label: t("nav.calendar"), icon: CalendarDays },
-    { href: "/maintenance", label: t("nav.maintenance"), icon: Wrench },
+    ...(!isRectorate ? [{ href: "/maintenance", label: t("nav.maintenance"), icon: Wrench }] : []),
     {
       href: "/notifications",
       label: t("nav.notifications"),
@@ -111,25 +111,25 @@ export function AppShell({
     ...(isDeptHead || isFaculty || isRoomManager || isRectorate
       ? [{ href: "/arbitration", label: t("nav.arbitration"), icon: Scale }]
       : []),
-    ...(isFaculty || isRoomManager || isDeptHead || isRectorate
+    ...(isFaculty || isRoomManager || isDeptHead
       ? [{ href: "/allocations", label: t("nav.allocations"), icon: Layers }]
       : []),
-    ...(isFaculty || isRoomManager || isMaintManager || isRectorate
+    ...(isFaculty || isRoomManager || isMaintManager
       ? [{ href: "/inventory", label: t("nav.inventory"), icon: Package }]
       : []),
-    ...(isRectorate || isFaculty || isRoomManager || isDeptHead || isMaintManager
+    ...(isRectorate || isFaculty || isRoomManager || isDeptHead
       ? [{ href: "/reports", label: t("nav.reports"), icon: BarChart3 }]
       : []),
-    ...(isRectorate || isFaculty || isRoomManager || isMaintManager
+    ...(isRectorate || isFaculty || isRoomManager
       ? [{ href: "/property", label: t("nav.property"), icon: Building2 }]
       : []),
-    ...(isMaintManager || isLabDirector
+    ...(isMaintManager || isFaculty
       ? [{ href: "/contracts", label: t("nav.contracts"), icon: FileSpreadsheet }]
       : []),
-    ...(isRectorate || isFaculty || isRoomManager || isDeptHead
+    ...(isRectorate || isFaculty
       ? [{ href: "/integrations", label: t("nav.integrations"), icon: Code2 }]
       : []),
-    ...(isRectorate || isFaculty || isMaintManager
+    ...(isRectorate || isFaculty
       ? [{ href: "/settings", label: t("nav.settings"), icon: Settings }]
       : []),
   ];

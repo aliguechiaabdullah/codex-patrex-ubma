@@ -167,7 +167,11 @@ describe("Patrex R13 v2.0 Complete CDC Verification Suite", () => {
       expect(firstEv.requesterName).toBeUndefined();
     }
 
-    // Rectorate validates central room request (no self-approval)
+    // Rectorate validates central room request when explicit central policy flag is enabled (no self-approval)
+    await prisma.systemSettings.update({
+      where: { id: 1 },
+      data: { allowTeacherCentralEventBooking: true },
+    });
     const reqByTeacher = await createReservation(teacherInfo, {
       roomId: centralRoom.id,
       startTime: parseAlgiersDateTime(sun, "09:00"),
@@ -176,6 +180,10 @@ describe("Patrex R13 v2.0 Complete CDC Verification Suite", () => {
       usageType: "EVENT",
       headcount: 120,
       requiredEquipment: ["projector"],
+    });
+    await prisma.systemSettings.update({
+      where: { id: 1 },
+      data: { allowTeacherCentralEventBooking: false },
     });
     expect(reqByTeacher.ok).toBe(true);
     const createdCentral = reqByTeacher.data!.reservation as { id: string; status: string };
@@ -308,7 +316,7 @@ describe("Patrex R13 v2.0 Complete CDC Verification Suite", () => {
     expect(lateTry.ruleId).toBe("RG-05");
 
     // RG-06: Incompatible room type (REGULAR_CLASS in SPORTS_SPACE)
-    const compatTry = await createReservation(teacherInfo, {
+    const compatTry = await createReservation(facultyTec, {
       roomId: sportRoom.id,
       startTime: parseAlgiersDateTime(sun, "09:30"),
       endTime: parseAlgiersDateTime(sun, "11:00"),
@@ -418,19 +426,15 @@ describe("Patrex R13 v2.0 Complete CDC Verification Suite", () => {
         break;
       }
     }
-    const baseConf = await createReservation(
-      teacherMeca,
-      {
-        roomId: td7.id,
-        startTime: parseAlgiersDateTime(examDate, "09:30"),
-        endTime: parseAlgiersDateTime(examDate, "11:00"),
-        purpose: "Séance MECA existante",
-        usageType: "REGULAR_CLASS",
-        headcount: 18,
-        requiredEquipment: [],
-      },
-      { isApiClient: true }
-    );
+    const baseConf = await createReservation(facultyTec, {
+      roomId: td7.id,
+      startTime: parseAlgiersDateTime(examDate, "09:30"),
+      endTime: parseAlgiersDateTime(examDate, "11:00"),
+      purpose: "Réunion Faculté existante",
+      usageType: "MEETING",
+      headcount: 18,
+      requiredEquipment: [],
+    });
     expect(baseConf.ok).toBe(true);
     const baseId = (baseConf.data!.reservation as { id: string }).id;
     cleanupResIds.push(baseId);
@@ -590,6 +594,18 @@ describe("Patrex R13 v2.0 Complete CDC Verification Suite", () => {
 
     const rightDecl = await declareBookingUsage(teacherInfo, r2Past[2].id, "NOT_USED");
     expect(rightDecl.ok).toBe(true);
+
+    // Restore R2-PAST rows to UNKNOWN so subsequent test runs remain idempotent
+    await prisma.reservation.updateMany({
+      where: { id: { in: [r2Past[0].id, r2Past[1].id, r2Past[2].id] } },
+      data: {
+        usageStatus: "UNKNOWN",
+        usageSource: "NONE",
+        attendanceOpened: null,
+        usageDeclaredAt: null,
+        usageDeclaredById: null,
+      },
+    });
   });
 
   it("Scenario 6 (M5 / RG-12..14): 3rd-fault 30-day recurrence alert, blocking vs non-blocking webhook & demo clock SLA escalation 1 & 2", async () => {

@@ -6,6 +6,7 @@ import {
   checkBuildingOpeningWindow,
 } from "@/lib/services/calendar";
 import { resolveEffectiveRoomManager } from "@/lib/services/allocations";
+import { PRIVATE_NO_STORE_HEADERS, resolveUserScope, scopedRoomWhere } from "@/lib/policy";
 
 /**
  * AP-02 Room Availability Check (PROVISIONAL — awaiting organizers' shared OpenAPI file).
@@ -39,10 +40,16 @@ export async function GET(req: NextRequest) {
     .map((s) => s.trim())
     .filter(Boolean);
 
+  const scope = await resolveUserScope(client.actingUser);
   const rooms = await prisma.room.findMany({
     where: {
-      status: { not: "INACTIVE" },
-      ...(roomCodes.length > 0 ? { code: { in: roomCodes } } : {}),
+      AND: [
+        scopedRoomWhere(scope),
+        {
+          status: { not: "INACTIVE" },
+          ...(roomCodes.length > 0 ? { code: { in: roomCodes } } : {}),
+        },
+      ],
     },
     include: {
       building: { select: { code: true, name: true } },
@@ -168,7 +175,11 @@ export async function GET(req: NextRequest) {
         examCapacity: r.examCapacity,
         wheelchairAccess: r.wheelchairAccess,
         facilities: r.facilities,
-        details: maint ?? booking ?? null,
+        details: maint
+          ? { id: maint.id, scheduledStart: maint.scheduledStart, scheduledEnd: maint.scheduledEnd }
+          : booking
+            ? { id: booking.id, startTime: booking.startTime, endTime: booking.endTime }
+            : null,
       };
     })
   );
@@ -178,5 +189,5 @@ export async function GET(req: NextRequest) {
     client: client.systemCode,
     window: { start: start.toISOString(), end: end.toISOString() },
     results,
-  });
+  }, { headers: PRIVATE_NO_STORE_HEADERS });
 }

@@ -14,8 +14,21 @@ export function getDevSessionTtlSeconds(): number {
   return Math.floor(clamped * 60);
 }
 
+let ephemeralProdSecret: string | null = null;
+
 function getSessionSecret(): string {
-  return process.env.SESSION_SECRET || "patrex-dev-fallback-secret-do-not-use-in-prod";
+  const configured = process.env.SESSION_SECRET?.trim();
+  if (configured && configured !== "replace-with-a-random-64-char-hex-secret") {
+    return configured;
+  }
+  if (process.env.NODE_ENV === "production") {
+    if (!ephemeralProdSecret) {
+      console.warn("[security] SESSION_SECRET missing or default in production; using ephemeral per-boot secret.");
+      ephemeralProdSecret = crypto.randomBytes(32).toString("hex");
+    }
+    return ephemeralProdSecret;
+  }
+  return "patrex-dev-fallback-secret-do-not-use-in-prod";
 }
 
 export async function hashPassword(password: string): Promise<string> {
@@ -77,11 +90,44 @@ export async function getSessionUser(): Promise<SessionUser | null> {
   const payload = verifySessionToken(token);
   if (!payload) return null;
 
+  const now = new Date();
   const user = await prisma.user.findUnique({
     where: { id: payload.uid },
-    include: { unit: { include: { faculty: true } } },
+    include: {
+      unit: { include: { faculty: true } },
+      memberships: {
+        where: {
+          isActive: true,
+          AND: [
+            { OR: [{ startDate: null }, { startDate: { lte: now } }] },
+            { OR: [{ endDate: null }, { endDate: { gte: now } }] },
+          ],
+        },
+        include: { unit: { include: { faculty: true } } },
+        orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }],
+      },
+    },
   });
   if (!user || !user.isActive) return null;
+
+  const isRectorateUnit = user.role === "RECTORATE" || user.unit?.type === "RECTORATE";
+  const activeMemberships = user.memberships.map((m) => ({
+    id: m.id,
+    unitId: m.unitId,
+    unitCode: m.unit.code,
+    unitName: m.unit.name,
+    unitType: m.unit.type,
+    facultyId: m.unit.facultyId,
+    facultyCode: m.unit.faculty.code,
+    membershipRole: m.membershipRole,
+    isPrimary: m.isPrimary,
+    startDate: m.startDate ? m.startDate.toISOString() : null,
+    endDate: m.endDate ? m.endDate.toISOString() : null,
+  }));
+  const unitIdSet = new Set<string>(activeMemberships.map((m) => m.unitId));
+  if (user.unitId && user.role !== "STUDENT" && !isRectorateUnit) {
+    unitIdSet.add(user.unitId);
+  }
 
   return {
     id: user.id,
@@ -92,9 +138,11 @@ export async function getSessionUser(): Promise<SessionUser | null> {
     unitId: user.unitId,
     unitCode: user.unit?.code ?? null,
     unitType: user.unit?.type ?? null,
-    facultyId: user.unit?.facultyId ?? null,
-    facultyCode: user.unit?.faculty.code ?? null,
+    facultyId: isRectorateUnit ? null : (user.unit?.facultyId ?? activeMemberships[0]?.facultyId ?? null),
+    facultyCode: isRectorateUnit ? null : (user.unit?.faculty.code ?? activeMemberships[0]?.facultyCode ?? null),
     locale: user.locale,
+    unitIds: Array.from(unitIdSet),
+    memberships: activeMemberships,
   };
 }
 

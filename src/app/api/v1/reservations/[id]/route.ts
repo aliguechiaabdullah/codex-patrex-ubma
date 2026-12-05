@@ -23,7 +23,10 @@ export async function DELETE(
     req.nextUrl.searchParams.get("reason") || `Cancelled via ${client.systemCode} API`;
 
   const existing = await prisma.reservation.findFirst({
-    where: { OR: [{ id }, { referenceCode: id }] },
+    where: {
+      OR: [{ id }, { referenceCode: id }],
+      sourceSystem: client.systemCode,
+    },
   });
   if (!existing) {
     return NextResponse.json({ error: "Reservation not found" }, { status: 404 });

@@ -45,12 +45,17 @@ export function ReportFaultClient() {
 
   useEffect(() => {
     fetch("/api/rooms")
-      .then((r) => r.json())
+      .then(async (r) => {
+        if (r.ok) return r.json();
+        const pub = await fetch("/api/calendar/public").then((pr) => pr.json());
+        return { rooms: pub.rooms || [] };
+      })
       .then((d) => {
         const list: RoomOpt[] = d.rooms || [];
         setRooms(list);
         if (list.length > 0) setRoomId(list[0].id);
-      });
+      })
+      .catch(() => setRooms([]));
   }, []);
 
   useEffect(() => {

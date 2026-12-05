@@ -6,46 +6,81 @@ import { prisma } from "@/lib/prisma";
 import { grantCalendarDerogation } from "@/lib/services/calendar";
 import { emitPatrexEvent } from "@/lib/events";
 
-export async function GET(req: NextRequest) {
+import { PRIVATE_NO_STORE_HEADERS, resolveUserScope, scopedRoomWhere } from "@/lib/policy";
+
+export async function GET() {
   const user = await getSessionUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  const facultyId = req.nextUrl.searchParams.get("facultyId") || user.facultyId || undefined;
+  const scope = await resolveUserScope(user);
+  const canViewDerogations =
+    user.role === "FACULTY" || user.role === "FACULTY_ROOM_MANAGER" || user.role === "RECTORATE";
+  const scopedFaculty = scope.facultyId;
 
   const [entries, derogations, ramadanSlots, faculties, buildings, rooms] = await Promise.all([
     prisma.academicCalendarEntry.findMany({
       orderBy: { startDate: "asc" },
     }),
-    prisma.calendarDerogation.findMany({
-      where: facultyId ? { facultyId } : {},
-      include: {
-        faculty: { select: { code: true, name: true } },
-        building: { select: { code: true, name: true } },
-        room: { select: { code: true, name: true } },
-        grantedBy: { select: { fullName: true } },
-      },
-      orderBy: { createdAt: "desc" },
-      take: 40,
-    }),
+    canViewDerogations
+      ? prisma.calendarDerogation.findMany({
+          where: user.role === "RECTORATE" ? {} : scopedFaculty ? { facultyId: scopedFaculty } : { id: "__none__" },
+          include: {
+            faculty: { select: { code: true, name: true } },
+            building: { select: { code: true, name: true } },
+            room: { select: { code: true, name: true } },
+            grantedBy: { select: { fullName: true } },
+          },
+          orderBy: { createdAt: "desc" },
+          take: 40,
+        })
+      : Promise.resolve([]),
     prisma.ramadanTimetableSlot.findMany({
+      where:
+        user.role === "TEACHER" || user.role === "DEPT_HEAD" || user.role === "LAB_DIRECTOR"
+          ? { OR: [{ unitId: null }, { unitId: { in: scope.activeUnitIds } }] }
+          : {},
       include: { unit: { select: { code: true, name: true } } },
       orderBy: { standardStart: "asc" },
     }),
-    prisma.faculty.findMany({ select: { id: true, code: true, name: true }, orderBy: { code: "asc" } }),
-    prisma.building.findMany({ select: { id: true, code: true, name: true, facultyId: true }, orderBy: { code: "asc" } }),
-    prisma.room.findMany({ select: { id: true, code: true, name: true, buildingId: true, facultyId: true }, orderBy: { code: "asc" } }),
+    user.role === "RECTORATE"
+      ? prisma.faculty.findMany({ select: { id: true, code: true, name: true }, orderBy: { code: "asc" } })
+      : scopedFaculty
+        ? prisma.faculty.findMany({ where: { id: scopedFaculty }, select: { id: true, code: true, name: true } })
+        : Promise.resolve([]),
+    user.role === "STUDENT"
+      ? Promise.resolve([])
+      : prisma.building.findMany({
+          where:
+            user.role === "RECTORATE"
+              ? { ownerScope: "RECTORATE" }
+              : scopedFaculty
+                ? { ownerScope: "FACULTY", facultyId: scopedFaculty }
+                : { id: "__none__" },
+          select: { id: true, code: true, name: true, facultyId: true },
+          orderBy: { code: "asc" },
+        }),
+    user.role === "STUDENT"
+      ? Promise.resolve([])
+      : prisma.room.findMany({
+          where: scopedRoomWhere(scope),
+          select: { id: true, code: true, name: true, buildingId: true, facultyId: true },
+          orderBy: { code: "asc" },
+        }),
   ]);
 
-  return NextResponse.json({
-    entries,
-    derogations,
-    ramadanSlots,
-    faculties,
-    buildings,
-    rooms,
-    canGrantDerogation: user.role === "FACULTY" && Boolean(user.facultyId),
-    canManageCalendar: user.role === "RECTORATE" || user.role === "FACULTY",
-  });
+  return NextResponse.json(
+    {
+      entries,
+      derogations,
+      ramadanSlots,
+      faculties,
+      buildings,
+      rooms,
+      canGrantDerogation: user.role === "FACULTY" && Boolean(scopedFaculty),
+      canManageCalendar: user.role === "RECTORATE" || user.role === "FACULTY",
+    },
+    { headers: PRIVATE_NO_STORE_HEADERS }
+  );
 }
 
 const postSchema = z.discriminatedUnion("action", [

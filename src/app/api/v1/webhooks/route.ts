@@ -13,7 +13,7 @@ export async function GET(req: NextRequest) {
   if (!apiClient && !user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-  if (user && user.role !== "RECTORATE" && user.role !== "FACULTY" && user.role !== "FACULTY_ROOM_MANAGER") {
+  if (user && user.role !== "RECTORATE") {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 

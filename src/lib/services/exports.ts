@@ -3,7 +3,12 @@ import path from "node:path";
 import PDFDocument from "pdfkit";
 import { OwnerScope } from "@prisma/client";
 import { prisma } from "../prisma";
-import type { SessionUser } from "../permissions";
+import { canManageRoomRegister, type SessionUser } from "../permissions";
+import {
+  canViewReservationIdentity,
+  resolveUserScope,
+  scopedInventoryWhere,
+} from "../policy";
 import type { Locale } from "../i18n/types";
 import { addDaysToDateStr, getAlgiersDateParts, parseAlgiersDateTime } from "./calendar";
 import { formatDateDDMMYYYY } from "../timetable-slots";
@@ -68,7 +73,13 @@ function buildPatrexPdfBuffer(
 /**
  * D-01 Fiche descriptive d'une salle (PDF)
  */
-export async function exportD01RoomSheetPdf(roomId: string, locale: Locale): Promise<Buffer | null> {
+export async function exportD01RoomSheetPdf(
+  roomId: string,
+  locale: Locale,
+  actor?: SessionUser
+): Promise<Buffer | null> {
+  const scope = actor ? await resolveUserScope(actor) : null;
+  const canManage = actor ? undefined : true;
   const room = await prisma.room.findUnique({
     where: { id: roomId },
     include: {
@@ -91,6 +102,16 @@ export async function exportD01RoomSheetPdf(roomId: string, locale: Locale): Pro
   });
 
   if (!room) return null;
+  const showDraftAlloc = canManage ?? (actor ? canManageRoomRegister(actor, room) : false);
+  room.semesterAllocations = room.semesterAllocations
+    .filter((a) => showDraftAlloc || (a.status === "PUBLISHED" && a.semester.status !== "DRAFT"))
+    .map((a) => ({
+      ...a,
+      sharedSlots:
+        scope && actor?.role === "DEPT_HEAD"
+          ? a.sharedSlots.filter((s) => scope.activeUnitIds.includes(s.unitId))
+          : a.sharedSlots,
+    }));
 
   return buildPatrexPdfBuffer(
     locale,
@@ -207,6 +228,10 @@ export async function exportD02WeeklyPlanPdf(params: {
   ]);
 
   const roomMetric = dash.rooms.find((r) => r.roomId === room.id);
+  const scope = await resolveUserScope(params.user);
+  const showBookingDetails = bookings.map((b) =>
+    canViewReservationIdentity({ requesterId: b.requesterId, room }, scope)
+  );
 
   return buildPatrexPdfBuffer(
     params.locale,
@@ -226,11 +251,15 @@ export async function exportD02WeeklyPlanPdf(params: {
       if (bookings.length === 0) {
         doc.text("Aucune réservation sur cette semaine.", { align });
       } else {
-        for (const b of bookings) {
+        for (let idx = 0; idx < bookings.length; idx++) {
+          const b = bookings[idx];
+          const canSeeIdentity = showBookingDetails[idx];
           const sp = getAlgiersDateParts(b.startTime);
           const ep = getAlgiersDateParts(b.endTime);
           doc.text(
-            `${formatDateDDMMYYYY(sp.dateStr)} ${sp.timeStr}-${ep.timeStr} | ${b.referenceCode} [${b.status}/${b.usageStatus}] ${b.usageType} — ${b.purpose} (${b.requester.fullName})`,
+            canSeeIdentity
+              ? `${formatDateDDMMYYYY(sp.dateStr)} ${sp.timeStr}-${ep.timeStr} | ${b.referenceCode} [${b.status}/${b.usageStatus}] ${b.usageType} — ${b.purpose} (${b.requester.fullName})`
+              : `${formatDateDDMMYYYY(sp.dateStr)} ${sp.timeStr}-${ep.timeStr} | Créneau occupé (${b.status})`,
             { align }
           );
         }
@@ -259,23 +288,31 @@ export async function exportD02WeeklyPlanPdf(params: {
  * D-03 Inventaire mobilier d'un local / faculté (CSV & PDF)
  */
 export async function exportD03Inventory(params: {
+  user?: SessionUser;
   facultyId?: string;
   roomId?: string;
   ownerScope?: OwnerScope;
   format: "csv" | "pdf";
   locale: Locale;
 }): Promise<{ contentType: string; filename: string; body: string | Buffer }> {
+  const scope = params.user ? await resolveUserScope(params.user) : null;
+  const scopeWhere = scope ? scopedInventoryWhere(scope) : {};
   const items = await prisma.inventoryItem.findMany({
     where: {
-      ...(params.roomId ? { currentRoomId: params.roomId } : {}),
-      ...(params.facultyId || params.ownerScope
-        ? {
-            currentRoom: {
-              ...(params.facultyId ? { facultyId: params.facultyId } : {}),
-              ...(params.ownerScope ? { ownerScope: params.ownerScope } : {}),
-            },
-          }
-        : {}),
+      AND: [
+        scopeWhere,
+        {
+          ...(params.roomId ? { currentRoomId: params.roomId } : {}),
+          ...(params.facultyId || params.ownerScope
+            ? {
+                currentRoom: {
+                  ...(params.facultyId ? { facultyId: params.facultyId } : {}),
+                  ...(params.ownerScope ? { ownerScope: params.ownerScope } : {}),
+                },
+              }
+            : {}),
+        },
+      ],
     },
     include: {
       currentRoom: {
@@ -492,20 +529,33 @@ export async function exportD04MonthlyOccupancy(params: {
  * D-05 Tableau des affectations semestrielles par département et créneaux partagés (CSV & PDF)
  */
 export async function exportD05SemesterAllocations(params: {
+  user?: SessionUser;
   semesterId?: string;
   facultyId?: string;
   format: "csv" | "pdf";
   locale: Locale;
 }): Promise<{ contentType: string; filename: string; body: string | Buffer }> {
+  const scope = params.user ? await resolveUserScope(params.user) : null;
+  const isDeptHead = params.user?.role === "DEPT_HEAD";
   const semester = params.semesterId
     ? await prisma.academicSemester.findUnique({ where: { id: params.semesterId } })
     : await prisma.academicSemester.findFirst({ orderBy: [{ status: "asc" }, { startDate: "desc" }] });
 
-  const allocations = semester
+  const allocationsRaw = semester
     ? await prisma.semesterRoomAllocation.findMany({
         where: {
           semesterId: semester.id,
-          ...(params.facultyId ? { room: { facultyId: params.facultyId } } : {}),
+          ...(isDeptHead ? { status: "PUBLISHED", semester: { status: { not: "DRAFT" } } } : {}),
+          ...(isDeptHead && scope
+            ? {
+                OR: [
+                  { assignedUnitId: { in: scope.activeUnitIds } },
+                  { sharedSlots: { some: { unitId: { in: scope.activeUnitIds } } } },
+                ],
+              }
+            : params.facultyId
+              ? { room: { facultyId: params.facultyId } }
+              : {}),
         },
         include: {
           room: {
@@ -520,6 +570,13 @@ export async function exportD05SemesterAllocations(params: {
         orderBy: { room: { code: "asc" } },
       })
     : [];
+
+  const allocations = isDeptHead && scope
+    ? allocationsRaw.map((a) => ({
+        ...a,
+        sharedSlots: a.sharedSlots.filter((s) => scope.activeUnitIds.includes(s.unitId)),
+      }))
+    : allocationsRaw;
 
   if (params.format === "csv") {
     const lines = [

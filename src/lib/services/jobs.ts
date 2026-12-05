@@ -198,7 +198,7 @@ export async function runScheduledJobs(nowOverride?: Date) {
         ...(ticket.room.ownerScope === "RECTORATE"
           ? { unit: { type: "RECTORATE" } }
           : ticket.room.facultyId
-            ? { unit: { facultyId: ticket.room.facultyId } }
+            ? { unit: { facultyId: ticket.room.facultyId, type: { not: "RECTORATE" } } }
             : {}),
       },
       select: { id: true },

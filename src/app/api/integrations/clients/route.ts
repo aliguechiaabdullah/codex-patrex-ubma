@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { getSessionUser, isDemoAccountsEnabled } from "@/lib/auth";
+import { getSessionUser } from "@/lib/auth";
 import { canAccessIntegrations } from "@/lib/permissions";
+import { PRIVATE_NO_STORE_HEADERS } from "@/lib/policy";
 
 export async function GET() {
   const user = await getSessionUser();
@@ -23,13 +24,12 @@ export async function GET() {
     orderBy: { systemCode: "asc" },
   });
 
-  return NextResponse.json({
-    clients,
-    demoKeys: isDemoAccountsEnabled()
-      ? {
-          R2: "patrex-r2-timetable-dev-key-2026",
-          R6: "patrex-r6-events-dev-key-2026",
-        }
-      : null,
-  });
+  // Never emit plaintext API keys in browser responses
+  return NextResponse.json(
+    {
+      clients,
+      demoKeys: null,
+    },
+    { headers: PRIVATE_NO_STORE_HEADERS }
+  );
 }

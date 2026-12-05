@@ -9,11 +9,29 @@ import {
 } from "@/lib/permissions";
 import { resolveEffectiveRoomManager } from "@/lib/services/allocations";
 import { createReservation } from "@/lib/services/reservations";
+import { isMaintenanceRole, isUnresolvedLegacyAts } from "@/lib/permissions";
+import {
+  logSecurityAudit,
+  PRIVATE_NO_STORE_HEADERS,
+  resolveUserScope,
+  scopedReservationWhere,
+} from "@/lib/policy";
 
 export async function GET(req: NextRequest) {
   const user = await getSessionUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
+  if (user.role === "STUDENT" || isMaintenanceRole(user.role) || isUnresolvedLegacyAts(user.role) || user.role === "DEVELOPER") {
+    await logSecurityAudit({
+      actorId: user.id,
+      action: "ACCESS_DENIED",
+      entityType: "ReservationsList",
+      scopeSummary: user.role,
+    });
+    return NextResponse.json({ error: "Forbidden", reservations: [] }, { status: 403, headers: PRIVATE_NO_STORE_HEADERS });
+  }
+
+  const policyScope = await resolveUserScope(user);
   const scope = req.nextUrl.searchParams.get("scope") || "mine";
 
   const include = {
@@ -148,42 +166,17 @@ export async function GET(req: NextRequest) {
       orderBy: { startTime: "desc" },
       take: 150,
     });
-    return NextResponse.json({ reservations });
-  }
-
-  if (user.role === "FACULTY" || user.role === "FACULTY_ROOM_MANAGER") {
-    const reservations = await prisma.reservation.findMany({
-      where: { room: { facultyId: user.facultyId || "__none__" } },
-      include,
-      orderBy: { startTime: "desc" },
-      take: 150,
-    });
-    return NextResponse.json({ reservations });
-  }
-
-  if (user.role === "DEPT_HEAD" || user.role === "LAB_DIRECTOR") {
-    const reservations = await prisma.reservation.findMany({
-      where: {
-        OR: [
-          { room: { responsibleUnitId: user.unitId || "__none__" } },
-          { requesterId: user.id },
-        ],
-      },
-      include,
-      orderBy: { startTime: "desc" },
-      take: 150,
-    });
-    return NextResponse.json({ reservations });
+    return NextResponse.json({ reservations }, { headers: PRIVATE_NO_STORE_HEADERS });
   }
 
   const reservations = await prisma.reservation.findMany({
-    where: { requesterId: user.id },
+    where: scopedReservationWhere(policyScope),
     include,
     orderBy: { startTime: "desc" },
     take: 150,
   });
 
-  return NextResponse.json({ reservations });
+  return NextResponse.json({ reservations }, { headers: PRIVATE_NO_STORE_HEADERS });
 }
 
 const createSchema = z.object({

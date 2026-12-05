@@ -3,6 +3,7 @@ import { RoomType } from "@prisma/client";
 import { getSessionUser } from "@/lib/auth";
 import { canViewReports } from "@/lib/permissions";
 import { normalizeLocale } from "@/lib/i18n/types";
+import { PRIVATE_NO_STORE_HEADERS, logSecurityAudit } from "@/lib/policy";
 import {
   computeCampusAnalyticsDashboard,
   computeMonthlyOccupancyReport,
@@ -58,10 +59,18 @@ export async function GET(req: NextRequest) {
   });
 
   if (format === "csv") {
+    await logSecurityAudit({
+      actorId: user.id,
+      action: "SENSITIVE_EXPORT",
+      entityType: "AnalyticsOccupancyCsv",
+      entityId: `${dashboard.range.fromDate}:${dashboard.range.toDate}`,
+      scopeSummary: `${user.role}:${user.facultyId ?? "none"}`,
+    });
     const csv = generateAnalyticsCsv(dashboard, locale);
     return new NextResponse(csv, {
       status: 200,
       headers: {
+        ...PRIVATE_NO_STORE_HEADERS,
         "Content-Type": "text/csv; charset=utf-8",
         "Content-Disposition": `attachment; filename="ubma-patrex-analytics-${dashboard.range.fromDate}-to-${dashboard.range.toDate}-${locale}.csv"`,
       },
@@ -69,6 +78,13 @@ export async function GET(req: NextRequest) {
   }
 
   if (format === "pdf") {
+    await logSecurityAudit({
+      actorId: user.id,
+      action: "SENSITIVE_EXPORT",
+      entityType: "AnalyticsOccupancyPdf",
+      entityId: `${dashboard.range.fromDate}:${dashboard.range.toDate}`,
+      scopeSummary: `${user.role}:${user.facultyId ?? "none"}`,
+    });
     const legacyReport = await computeMonthlyOccupancyReport({
       month: dashboard.range.month,
       buildingId,
@@ -86,11 +102,12 @@ export async function GET(req: NextRequest) {
     return new NextResponse(new Uint8Array(pdfBuffer), {
       status: 200,
       headers: {
+        ...PRIVATE_NO_STORE_HEADERS,
         "Content-Type": "application/pdf",
         "Content-Disposition": `attachment; filename="ubma-patrex-analytics-${dashboard.range.fromDate}-to-${dashboard.range.toDate}-${locale}.pdf"`,
       },
     });
   }
 
-  return NextResponse.json({ dashboard });
+  return NextResponse.json({ dashboard }, { headers: PRIVATE_NO_STORE_HEADERS });
 }

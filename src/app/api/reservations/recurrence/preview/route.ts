@@ -22,9 +22,12 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Invalid preview input" }, { status: 400 });
   }
 
-  const result = await previewWeeklyRecurrence(parsed.data);
+  const result = await previewWeeklyRecurrence({ user, ...parsed.data });
   if (!result.ok) {
-    return NextResponse.json({ error: result.error, ruleId: result.ruleId }, { status: 400 });
+    return NextResponse.json(
+      { error: result.error, ruleId: result.ruleId },
+      { status: result.status ?? 400 }
+    );
   }
   return NextResponse.json({ occurrences: result.occurrences });
 }

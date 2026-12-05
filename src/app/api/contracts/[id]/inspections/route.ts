@@ -27,6 +27,35 @@ export async function POST(
   if (!parsed.success) return NextResponse.json({ error: "Invalid inspection" }, { status: 400 });
 
   const { id } = await context.params;
+  const contract = await prisma.maintenanceContract.findUnique({
+    where: { id },
+    include: { rooms: { include: { room: { select: { ownerScope: true, facultyId: true } } } } },
+  });
+  const contractInScope =
+    contract &&
+    (contract.rooms.length === 0 ||
+      contract.rooms.some((cr) =>
+        user.unitType === "RECTORATE"
+          ? cr.room.ownerScope === "RECTORATE"
+          : cr.room.ownerScope !== "RECTORATE" && cr.room.facultyId === user.facultyId
+      ));
+  if (!contractInScope) {
+    return NextResponse.json({ error: "Not found" }, { status: 404 });
+  }
+  if (parsed.data.roomId) {
+    const rm = await prisma.room.findUnique({
+      where: { id: parsed.data.roomId },
+      select: { ownerScope: true, facultyId: true },
+    });
+    if (
+      !rm ||
+      (user.unitType === "RECTORATE"
+        ? rm.ownerScope !== "RECTORATE"
+        : rm.ownerScope === "RECTORATE" || rm.facultyId !== user.facultyId)
+    ) {
+      return NextResponse.json({ error: "Not found" }, { status: 404 });
+    }
+  }
   const inspection = await prisma.$transaction(async (tx) => {
     const created = await tx.contractInspection.create({
       data: {

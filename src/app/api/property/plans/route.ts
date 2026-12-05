@@ -32,6 +32,20 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Forbidden: cross-faculty property target" }, { status: 403 });
     }
   }
+  if (floorId) {
+    const fl = await prisma.floor.findUnique({
+      where: { id: floorId },
+      include: { block: { include: { building: { select: { ownerScope: true, facultyId: true } } } } },
+    });
+    if (
+      !fl ||
+      (user.role === "RECTORATE"
+        ? fl.block.building.ownerScope !== "RECTORATE"
+        : fl.block.building.facultyId !== user.facultyId)
+    ) {
+      return NextResponse.json({ error: "Not found" }, { status: 404 });
+    }
+  }
   if (roomId) {
     const r = await prisma.room.findUnique({ where: { id: roomId }, select: { ownerScope: true, facultyId: true } });
     if (

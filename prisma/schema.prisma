@@ -231,6 +231,7 @@ model OrganizationalUnit {
   semesterAllocations SemesterRoomAllocation[]
   sharedSlots         SharedAllocationSlot[]
   ramadanSlots        RamadanTimetableSlot[]
+  memberships         DepartmentMembership[]
   createdAt           DateTime                 @default(now()) @map("created_at")
 
   @@map("organizational_units")
@@ -312,6 +313,7 @@ model User {
   role                  UserRole
   unitId                String?                  @map("unit_id")
   unit                  OrganizationalUnit?      @relation(fields: [unitId], references: [id])
+  memberships           DepartmentMembership[]
   locale                String                   @default("fr")
   isActive              Boolean                  @default(true) @map("is_active")
   managedRooms          Room[]                   @relation("RoomResponsibleStaff")
@@ -848,8 +850,12 @@ model SystemSettings {
   slaImportantHours         Int      @default(72) @map("sla_important_hours")
   slaNormalHours            Int      @default(168) @map("sla_normal_hours")
   underusedThresholdPercent Float    @default(30) @map("underused_threshold_percent")
-  demoClockOffsetHours      Int      @default(0) @map("demo_clock_offset_hours")
-  webhookUrl                String?  @map("webhook_url")
+  demoClockOffsetHours              Int      @default(0) @map("demo_clock_offset_hours")
+  allowTeacherCentralEventBooking   Boolean  @default(false) @map("allow_teacher_central_event_booking")
+  allowTeacherLabRoomAccess         Boolean  @default(false) @map("allow_teacher_lab_room_access")
+  allowR6EventCrossScope            Boolean  @default(true) @map("allow_r6_event_cross_scope")
+  smallGroupPrivacyThreshold        Int      @default(3) @map("small_group_privacy_threshold")
+  webhookUrl                        String?  @map("webhook_url")
   updatedById               String?  @map("updated_by_id")
   updatedBy                 User?    @relation(fields: [updatedById], references: [id])
   updatedAt                 DateTime @updatedAt @map("updated_at")
@@ -1038,4 +1044,26 @@ model DeveloperAuditLog {
   @@index([createdAt])
   @@index([actorEmail, action])
   @@map("developer_audit_logs")
+}
+
+model DepartmentMembership {
+  id             String             @id @default(cuid())
+  userId         String             @map("user_id")
+  user           User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  unitId         String             @map("unit_id")
+  unit           OrganizationalUnit @relation(fields: [unitId], references: [id], onDelete: Cascade)
+  membershipRole String             @default("MEMBER") @map("membership_role") // TEACHER | DEPT_HEAD | LAB_MEMBER | STAFF | MANAGER
+  isPrimary      Boolean            @default(false) @map("is_primary")
+  startDate      DateTime?          @map("start_date")
+  endDate        DateTime?          @map("end_date")
+  isActive       Boolean            @default(true) @map("is_active")
+  grantedById    String?            @map("granted_by_id")
+  notes          String?
+  createdAt      DateTime           @default(now()) @map("created_at")
+  updatedAt      DateTime           @updatedAt @map("updated_at")
+
+  @@unique([userId, unitId, membershipRole])
+  @@index([userId, isActive])
+  @@index([unitId, isActive])
+  @@map("department_memberships")
 }

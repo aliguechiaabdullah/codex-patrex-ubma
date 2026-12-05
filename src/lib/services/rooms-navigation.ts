@@ -22,6 +22,7 @@ import {
   type SessionUser,
 } from "../permissions";
 import { getCampusNow } from "../clock";
+import { resolveUserScope } from "../policy";
 import { getAlgiersDateParts, parseAlgiersDateTime } from "./calendar";
 import { isRoomTypeCompatible, getSystemSettings } from "./reservations";
 import { getTimetableGridConfig } from "./timetable-slots";
@@ -224,9 +225,9 @@ export async function resolvePublishedSemester(requestedSemesterId?: string): Pr
       if (existingAny?.status === SemesterStatus.DRAFT) {
         return {
           ok: false,
-          status: 403,
-          code: "DRAFT_SEMESTER_FORBIDDEN",
-          message: "Draft semesters and draft allocations are not visible in Rooms navigation.",
+          status: 404,
+          code: "SEMESTER_NOT_FOUND",
+          message: "Semester not found.",
           semesters: formatted,
           selectedSemester: currentPublished,
         };
@@ -651,18 +652,21 @@ export async function getRoomsDepartmentsHub(
   const selectedSemester = semRes.selectedSemester;
   const teacherOnly = isTeacherRoleFilter(user);
 
+  const scope = await resolveUserScope(user);
+
   // Load candidate departments in user's permitted scope
   const deptWhere: {
     type?: UnitType;
-    id?: string;
+    id?: string | { in: string[] };
     facultyId?: string;
   } = {};
 
   if (user.role === "RECTORATE" || (isMaintenanceRole(user.role) && user.unitType === "RECTORATE")) {
     // Rectorate and rectorate-level maintenance only browse Central rooms, not departments
     deptWhere.id = "__none__";
-  } else if (user.role === "DEPT_HEAD" || user.role === "LAB_DIRECTOR") {
-    deptWhere.id = user.unitId || "__none__";
+  } else if (user.role === "DEPT_HEAD" || user.role === "LAB_DIRECTOR" || user.role === "TEACHER") {
+    deptWhere.type = user.role === "LAB_DIRECTOR" ? UnitType.LAB : UnitType.DEPARTMENT;
+    deptWhere.id = { in: scope.activeUnitIds.length > 0 ? scope.activeUnitIds : ["__none__"] };
   } else if (
     user.role === "FACULTY" ||
     user.role === "FACULTY_ROOM_MANAGER" ||
@@ -670,10 +674,9 @@ export async function getRoomsDepartmentsHub(
     isUnresolvedLegacyAts(user.role)
   ) {
     deptWhere.type = UnitType.DEPARTMENT;
-    deptWhere.facultyId = user.facultyId || "__none__";
+    deptWhere.facultyId = scope.facultyId || "__none__";
   } else {
-    // TEACHER
-    deptWhere.type = UnitType.DEPARTMENT;
+    deptWhere.id = "__none__";
   }
 
   const candidateDepts = await prisma.organizationalUnit.findMany({
@@ -824,7 +827,8 @@ export async function getRoomsDepartmentsHub(
   }
 
   let centralCount: number | null = null;
-  if (canViewCentralRoomsNav(user)) {
+  const teacherCentralAllowed = user.role === "TEACHER" && scope.flags.allowTeacherCentralEventBooking;
+  if (canViewCentralRoomsNav(user) || teacherCentralAllowed) {
     const centralRooms = await prisma.room.findMany({
       where: {
         ownerScope: OwnerScope.RECTORATE,
@@ -919,9 +923,9 @@ export async function getDepartmentBuildings(
   if (!canBrowseDepartmentRooms(user, department)) {
     return {
       ok: false,
-      status: 403,
-      code: "FORBIDDEN_DEPARTMENT",
-      message: "Access denied for this department.",
+      status: 404,
+      code: "DEPARTMENT_NOT_FOUND",
+      message: "Department not found.",
     };
   }
 
@@ -1096,13 +1100,13 @@ export async function getDepartmentBuildingRooms(params: {
     return { ok: false, status: 404, code: "DEPARTMENT_NOT_FOUND", message: "Department not found." };
   }
   if (!canBrowseDepartmentRooms(user, department)) {
-    return { ok: false, status: 403, code: "FORBIDDEN_DEPARTMENT", message: "Access denied." };
+    return { ok: false, status: 404, code: "DEPARTMENT_NOT_FOUND", message: "Department not found." };
   }
   if (!building) {
     return { ok: false, status: 404, code: "BUILDING_NOT_FOUND", message: "Building not found." };
   }
   if (building.ownerScope === "RECTORATE" || building.facultyId !== department.facultyId) {
-    return { ok: false, status: 403, code: "FORBIDDEN_BUILDING", message: "Building is outside department faculty." };
+    return { ok: false, status: 404, code: "BUILDING_NOT_FOUND", message: "Building not found." };
   }
 
   const semRes = await resolvePublishedSemester(params.semesterId);
@@ -1432,7 +1436,9 @@ export async function getCentralRectorateRooms(params: {
   }>
 > {
   const { user } = params;
-  if (!canViewCentralRoomsNav(user)) {
+  const scope = await resolveUserScope(user);
+  const teacherCentralAllowed = user.role === "TEACHER" && scope.flags.allowTeacherCentralEventBooking;
+  if (!canViewCentralRoomsNav(user) && !teacherCentralAllowed) {
     return {
       ok: false,
       status: 403,

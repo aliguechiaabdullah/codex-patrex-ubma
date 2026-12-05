@@ -2,6 +2,7 @@ import { Prisma, RoomCondition } from "@prisma/client";
 import { prisma } from "../prisma";
 import { canManageInventory, type SessionUser } from "../permissions";
 import { emitPatrexEvent } from "../events";
+import { logSecurityAudit, resolveUserScope } from "../policy";
 
 export async function listInventoryItems(params: {
   roomId?: string;
@@ -82,6 +83,23 @@ export async function createInventoryItem(
 ) {
   const room = await prisma.room.findUnique({ where: { id: input.roomId } });
   if (!room) return { ok: false as const, status: 404, message: "Target room not found." };
+
+  const scope = await resolveUserScope(actor);
+  const inRoomScope =
+    room.ownerScope === "RECTORATE"
+      ? scope.hasCentralAccess
+      : Boolean(scope.facultyId && room.facultyId === scope.facultyId);
+  if (!inRoomScope) {
+    await logSecurityAudit({
+      actorId: actor.id,
+      action: "ACCESS_DENIED",
+      entityType: "InventoryCreate",
+      entityId: room.id,
+      scopeSummary: `${actor.role}:${scope.facultyId ?? "none"}`,
+      reason: "Out-of-scope room for inventory creation",
+    });
+    return { ok: false as const, status: 404, message: "Target room not found." };
+  }
 
   if (!canManageInventory(actor, room)) {
     return { ok: false as const, status: 403, message: "Forbidden: cannot manage inventory in this room scope." };
@@ -171,6 +189,38 @@ export async function moveInventoryItem(
 
   if (!item) return { ok: false as const, status: 404, message: "Inventory item not found." };
   if (!toRoom) return { ok: false as const, status: 404, message: "Destination room not found." };
+
+  const scope = await resolveUserScope(actor);
+  const srcInScope =
+    item.currentRoom.ownerScope === "RECTORATE"
+      ? scope.hasCentralAccess
+      : Boolean(scope.facultyId && item.currentRoom.facultyId === scope.facultyId);
+  if (!srcInScope) {
+    await logSecurityAudit({
+      actorId: actor.id,
+      action: "ACCESS_DENIED",
+      entityType: "InventoryMove",
+      entityId: item.id,
+      scopeSummary: `${actor.role}:${scope.facultyId ?? "none"}`,
+      reason: "Out-of-scope inventory item",
+    });
+    return { ok: false as const, status: 404, message: "Inventory item not found." };
+  }
+  const dstInScope =
+    toRoom.ownerScope === "RECTORATE"
+      ? scope.hasCentralAccess
+      : Boolean(scope.facultyId && toRoom.facultyId === scope.facultyId);
+  if (!dstInScope) {
+    await logSecurityAudit({
+      actorId: actor.id,
+      action: "ACCESS_DENIED",
+      entityType: "InventoryMoveDestination",
+      entityId: toRoom.id,
+      scopeSummary: `${actor.role}:${scope.facultyId ?? "none"}`,
+      reason: "Out-of-scope inventory destination room",
+    });
+    return { ok: false as const, status: 404, message: "Destination room not found." };
+  }
 
   if (!canManageInventory(actor, item.currentRoom) || !canManageInventory(actor, toRoom)) {
     return {

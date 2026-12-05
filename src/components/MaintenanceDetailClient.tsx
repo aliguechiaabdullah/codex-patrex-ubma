@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, CheckCircle2, Lock, Wrench } from "lucide-react";
+import { ArrowLeft, CalendarClock, CheckCircle2, Clock, Lock, ShieldAlert, Wrench } from "lucide-react";
 import { useI18n } from "./I18nProvider";
 import { StatusBadge } from "./StatusBadge";
 import {
@@ -48,7 +48,7 @@ interface TicketDetailResponse {
       nameAr: string;
       building: { name: string };
     };
-    reporter: { fullName: string; email: string };
+    reporter: { fullName: string; email?: string | null };
     timelines: Array<{
       id: string;
       status: string;
@@ -105,7 +105,7 @@ export function MaintenanceDetailClient({ ticketId }: { ticketId: string }) {
       const json: TicketDetailResponse = await res.json();
       setData(json);
       if (json.ticket.providerName) setProviderName(json.ticket.providerName);
-      if (json.ticket.quoteAmount !== null) setQuoteAmount(String(json.ticket.quoteAmount));
+      if (json.ticket.quoteAmount != null) setQuoteAmount(String(json.ticket.quoteAmount));
       setIsBlocking(json.ticket.isBlocking);
       setAssignedAgentId(json.ticket.assignedAgent?.id ?? "");
     }
@@ -176,6 +176,8 @@ export function MaintenanceDetailClient({ ticketId }: { ticketId: string }) {
   if (!data) return <EmptyState message={t("common.noResults")} />;
 
   const tk = data.ticket;
+  const stageOrder = ["REPORTED", "SCHEDULED", "IN_PROGRESS", "ACCEPTED", "CLOSED"] as const;
+  const activeStageIndex = Math.max(0, stageOrder.indexOf(tk.status as (typeof stageOrder)[number]));
 
   return (
     <div className="space-y-6">
@@ -206,7 +208,8 @@ export function MaintenanceDetailClient({ ticketId }: { ticketId: string }) {
               </span>
             )}
             {tk.dueAt && (
-              <span className="px-2 py-0.5 rounded bg-[#F8FAFC] border border-[#E2E5EA] text-xs ltr-code">
+              <span className="px-2 py-0.5 rounded bg-[#F8FAFC] border border-[#E2E5EA] text-xs ltr-code inline-flex items-center gap-1">
+                <Clock className="w-3 h-3 text-[#6B7280]" />
                 SLA {tk.slaHours}h · Éch: {new Date(tk.dueAt).toLocaleString(locale, { dateStyle: "short", timeStyle: "short" })}
                 {tk.escalationLevel > 0 ? ` (Esc.${tk.escalationLevel})` : ""}
               </span>
@@ -220,6 +223,60 @@ export function MaintenanceDetailClient({ ticketId }: { ticketId: string }) {
           {errorMsg}
         </AlertBanner>
       )}
+
+      {/* Horizontal SLA & Execution Stage Stepper */}
+      <SurfaceCard className="p-4 sm:p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="font-bold text-[#111827] flex items-center gap-2">
+            <span>Progression technique & SLA</span>
+            {tk.escalationLevel > 0 && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-red-50 text-red-800 border border-red-200 font-bold">
+                <ShieldAlert className="w-3 h-3" /> Escalade N{tk.escalationLevel}
+              </span>
+            )}
+          </div>
+          <span className="font-extrabold text-[#047857] ltr-code">{tk.progressPercent}%</span>
+        </div>
+        <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
+          <div
+            className="h-full rounded-full bg-[#047857] ui-transition"
+            style={{ width: `${Math.min(100, Math.max(0, tk.progressPercent))}%` }}
+          />
+        </div>
+        <ol className="grid grid-cols-5 gap-2 pt-1 text-[11px]">
+          {stageOrder.map((st, idx) => {
+            const done = idx <= activeStageIndex;
+            const current = idx === activeStageIndex;
+            return (
+              <li
+                key={st}
+                className={`rounded-lg px-2 py-1.5 text-center font-semibold border ${
+                  current
+                    ? "bg-[#047857] text-white border-[#047857]"
+                    : done
+                      ? "bg-emerald-50 text-emerald-900 border-emerald-200"
+                      : "bg-slate-50 text-slate-500 border-slate-200"
+                }`}
+              >
+                {t(`maintStatus.${st}`)}
+              </li>
+            );
+          })}
+        </ol>
+        {tk.scheduledStart && tk.scheduledEnd && (
+          <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
+            <span className="inline-flex items-center gap-1.5 font-bold">
+              <CalendarClock className="w-4 h-4 text-amber-700" />
+              {tk.isBlocking ? "Fenêtre bloquante active sur la salle" : "Intervention planifiée"}
+            </span>
+            <span className="ltr-code font-semibold">
+              {new Date(tk.scheduledStart).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" })}
+              {" → "}
+              {new Date(tk.scheduledEnd).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" })}
+            </span>
+          </div>
+        )}
+      </SurfaceCard>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <div className="lg:col-span-2 space-y-6">
@@ -280,13 +337,13 @@ export function MaintenanceDetailClient({ ticketId }: { ticketId: string }) {
             )}
           </SurfaceCard>
 
-          {tk.affectedReservations.length > 0 && (
+          {(tk.affectedReservations ?? []).length > 0 && (
             <AlertBanner
               tone="warning"
-              title={`${t("maint.affectedBookings")} (${tk.affectedReservations.length})`}
+              title={`${t("maint.affectedBookings")} (${(tk.affectedReservations ?? []).length})`}
             >
               <div className="space-y-3 pt-1">
-                {tk.affectedReservations.map((ar) => (
+                {(tk.affectedReservations ?? []).map((ar) => (
                   <div
                     key={ar.id}
                     className="bg-white rounded-xl border border-amber-200 p-3 text-xs space-y-1.5"
@@ -298,7 +355,7 @@ export function MaintenanceDetailClient({ ticketId }: { ticketId: string }) {
                       >
                         {ar.referenceCode}
                       </Link>{" "}
-                      — {ar.purpose} ({ar.requester.fullName})
+                      — {ar.purpose} ({ar.requester?.fullName || "—"})
                     </div>
                     <div className="text-slate-500 ltr-code">
                       {new Date(ar.startTime).toLocaleString(locale, {
@@ -307,13 +364,13 @@ export function MaintenanceDetailClient({ ticketId }: { ticketId: string }) {
                       })}{" "}
                       → {new Date(ar.endTime).toLocaleTimeString(locale, { timeStyle: "short" })}
                     </div>
-                    {ar.alternatives.length > 0 && (
+                    {(ar.alternatives ?? []).length > 0 && (
                       <div className="pt-1">
                         <span className="font-semibold text-slate-700">
                           {t("maint.suggestedAlternatives")}:{" "}
                         </span>
                         <div className="flex flex-wrap gap-1.5 mt-1">
-                          {ar.alternatives.map((alt, i) => (
+                          {(ar.alternatives ?? []).map((alt, i) => (
                             <span
                               key={i}
                               className="px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-900 ltr-code font-medium"
@@ -338,7 +395,7 @@ export function MaintenanceDetailClient({ ticketId }: { ticketId: string }) {
           <SurfaceCard className="p-5 sm:p-6">
             <h2 className="font-bold text-slate-900 mb-4">{t("maint.timeline")}</h2>
             <ol className="space-y-3.5 border-s-2 border-slate-200 ps-4">
-              {tk.timelines.map((tl) => (
+              {(tk.timelines ?? []).map((tl) => (
                 <li key={tl.id} className="text-xs">
                   <div className="flex items-center gap-2 font-semibold text-slate-900">
                     <StatusBadge kind="maintenance" value={tl.status} />
@@ -504,6 +561,40 @@ export function MaintenanceDetailClient({ ticketId }: { ticketId: string }) {
                 >
                   {t("maint.closeTicket")}
                 </Button>
+              </div>
+            </SurfaceCard>
+          )}
+
+          {!data.permissions.canManage && data.permissions.canExecute && tk.status !== "CLOSED" && (
+            <SurfaceCard className="p-5 space-y-3">
+              <h2 className="font-bold text-slate-900 flex items-center gap-2 text-sm">
+                <Wrench className="w-4 h-4 text-[#047857]" />
+                <span>Exécution intervention (Agent)</span>
+              </h2>
+              <div className="space-y-2">
+                {tk.status !== "IN_PROGRESS" && tk.status !== "ACCEPTED" && (
+                  <Button
+                    type="button"
+                    variant="warning"
+                    size="sm"
+                    onClick={() => handleTransition("IN_PROGRESS", 60)}
+                    className="w-full"
+                  >
+                    {t("maintStatus.IN_PROGRESS")} (60%)
+                  </Button>
+                )}
+                {tk.status !== "ACCEPTED" && (
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    onClick={() => handleTransition("ACCEPTED", 100)}
+                    className="w-full"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>{t("maint.acceptWork")}</span>
+                  </Button>
+                )}
               </div>
             </SurfaceCard>
           )}

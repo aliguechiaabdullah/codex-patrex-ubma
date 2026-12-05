@@ -223,10 +223,10 @@ describe("Hierarchical Rooms Navigation & Scoping Suite", () => {
     expect(infoCard!.sharedRoomCount).toBe(1);
     expect(mecaCard!.sharedRoomCount).toBe(1);
 
-    // Direct draft semester request is strictly rejected (403)
+    // Direct draft semester request is strictly rejected (404)
     const draftTry = await getRoomsDepartmentsHub(facultyUser, draftSem.id);
     expect(draftTry.ok).toBe(false);
-    expect(draftTry.status).toBe(403);
+    expect(draftTry.status).toBe(404);
 
     // DEPT-INFO -> Buildings shows TEC-AMPHI (from shared AMPHI-1) and TEC-INFO, NOT draft POOL-TEC-01's draft assignment
     const infoBlds = await getDepartmentBuildings(facultyUser, deptInfo.id, activeSem.id);
@@ -310,7 +310,7 @@ describe("Hierarchical Rooms Navigation & Scoping Suite", () => {
       new NextRequest(`http://localhost/api/rooms/navigation/departments/${deptMeca.id}`),
       { params: Promise.resolve({ deptId: deptMeca.id }) }
     );
-    expect(otherDeptRes.status).toBe(403);
+    expect(otherDeptRes.status).toBe(404);
 
     const otherBldRes = await navBldGet(
       new NextRequest(
@@ -318,7 +318,7 @@ describe("Hierarchical Rooms Navigation & Scoping Suite", () => {
       ),
       { params: Promise.resolve({ deptId: deptMeca.id, buildingId: bldMeca.id }) }
     );
-    expect(otherBldRes.status).toBe(403);
+    expect(otherBldRes.status).toBe(404);
 
     const deptUnassignedRes = await navUnassignedGet(
       new NextRequest("http://localhost/api/rooms/navigation/unassigned")
@@ -334,7 +334,7 @@ describe("Hierarchical Rooms Navigation & Scoping Suite", () => {
       new NextRequest(`http://localhost/api/rooms/${mecaTd1.id}`),
       { params: Promise.resolve({ id: mecaTd1.id }) }
     );
-    expect(deptMecaRoomDetail.status).toBe(403);
+    expect(deptMecaRoomDetail.status).toBe(404);
 
     // Own shared AMPHI-1 room detail allowed for DEPT-INFO, and hides DEPT-MECA shared slots
     const deptInfoAmphiDetail = await roomDetailGet(
@@ -354,7 +354,7 @@ describe("Hierarchical Rooms Navigation & Scoping Suite", () => {
       new NextRequest(`http://localhost/api/rooms/navigation/departments/${deptMed.id}`),
       { params: Promise.resolve({ deptId: deptMed.id }) }
     );
-    expect(otherFacDept.status).toBe(403);
+    expect(otherFacDept.status).toBe(404);
     const facCentral = await navCentralGet(
       new NextRequest("http://localhost/api/rooms/navigation/central")
     );
@@ -389,7 +389,7 @@ describe("Hierarchical Rooms Navigation & Scoping Suite", () => {
       new NextRequest(`http://localhost/api/rooms/navigation/departments/${deptInfo.id}`),
       { params: Promise.resolve({ deptId: deptInfo.id }) }
     );
-    expect(rectDeptTry.status).toBe(403);
+    expect(rectDeptTry.status).toBe(404);
     const rectCentralRes = await navCentralGet(
       new NextRequest("http://localhost/api/rooms/navigation/central")
     );
@@ -398,7 +398,7 @@ describe("Hierarchical Rooms Navigation & Scoping Suite", () => {
       new NextRequest(`http://localhost/api/rooms/${infoTd1.id}`),
       { params: Promise.resolve({ id: infoTd1.id }) }
     );
-    expect(rectFacRoomDetail.status).toBe(403);
+    expect(rectFacRoomDetail.status).toBe(404);
     const rectCentralRoomDetail = await roomDetailGet(
       new NextRequest(`http://localhost/api/rooms/${centralAud.id}`),
       { params: Promise.resolve({ id: centralAud.id }) }
@@ -420,7 +420,7 @@ describe("Hierarchical Rooms Navigation & Scoping Suite", () => {
       new NextRequest(`http://localhost/api/rooms/${tempInactiveRoomId}`),
       { params: Promise.resolve({ id: tempInactiveRoomId }) }
     );
-    expect(teacherInactiveDetail.status).toBe(403);
+    expect(teacherInactiveDetail.status).toBe(404);
 
     // F. STUDENT blocked from all rooms navigation booking APIs & detail endpoints (RG-09)
     mockedCookie = signSessionToken(studentUser.id);
@@ -448,7 +448,7 @@ describe("Hierarchical Rooms Navigation & Scoping Suite", () => {
           params: Promise.resolve({ id: infoTd1.id }),
         })
       ).status
-    ).toBe(403);
+    ).toBe(404);
   });
 
   it("3. Server-side date/time & type filters evaluate closed hours, holidays, maintenance & conflicts", async () => {

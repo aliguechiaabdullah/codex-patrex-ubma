@@ -10,22 +10,35 @@ export async function GET() {
   const user = await getSessionUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
+  const isRectorate = user.role === "RECTORATE";
   const [settings, webhookLogs] = await Promise.all([
     getSystemSettings(),
-    user.role === "RECTORATE"
+    isRectorate
       ? prisma.webhookDeliveryLog.findMany({ orderBy: { createdAt: "desc" }, take: 20 })
       : Promise.resolve([]),
   ]);
 
+  const sanitizedSettings = isRectorate
+    ? settings
+    : {
+        id: settings.id,
+        openingHour: settings.openingHour,
+        closingHour: settings.closingHour,
+        closedDays: settings.closedDays,
+        enforceOpeningHours: settings.enforceOpeningHours,
+        minLeadHours: settings.minLeadHours,
+        maxLeadDays: settings.maxLeadDays,
+        priorityOrder: settings.priorityOrder,
+        examPriorityOrder: settings.examPriorityOrder,
+        demoClockOffsetHours: settings.demoClockOffsetHours,
+      };
+
   return NextResponse.json({
-    settings,
+    settings: sanitizedSettings,
     webhookLogs,
     canEdit: canEditSystemSettings(user),
     canAdvanceClock:
-      process.env.ENABLE_DEMO_CLOCK !== "false" &&
-      (user.role === "RECTORATE" ||
-        user.role === "FACULTY" ||
-        user.role === "MAINTENANCE_MANAGER"),
+      process.env.ENABLE_DEMO_CLOCK !== "false" && user.role === "RECTORATE",
   });
 }
 
@@ -43,6 +56,10 @@ const patchSchema = z.object({
   slaImportantHours: z.number().int().min(1).max(500).optional(),
   slaNormalHours: z.number().int().min(1).max(1000).optional(),
   underusedThresholdPercent: z.number().min(1).max(95).optional(),
+  allowTeacherCentralEventBooking: z.boolean().optional(),
+  allowTeacherLabRoomAccess: z.boolean().optional(),
+  allowR6EventCrossScope: z.boolean().optional(),
+  smallGroupPrivacyThreshold: z.number().int().min(2).max(10).optional(),
   webhookUrl: z.string().nullable().optional(),
 });
 

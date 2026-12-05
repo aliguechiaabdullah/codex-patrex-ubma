@@ -10,6 +10,7 @@ import {
 } from "../timetable-slots";
 import { getAlgiersDateParts, parseAlgiersDateTime, checkBuildingOpeningWindow } from "./calendar";
 import { getTimetableGridConfig, validateAcademicTimetableInterval } from "./timetable-slots";
+import { logSecurityAudit, resolveUserScope } from "../policy";
 
 function classifyMismatch(
   startTime: string,
@@ -184,6 +185,23 @@ export async function reviewLegacyTimetableMismatch(
     facultyId: item.facultyId,
     responsibleUnitId: item.unitId,
   };
+  const scope = await resolveUserScope(actor);
+  const inScope =
+    dummyRoomTarget.ownerScope === "RECTORATE"
+      ? scope.hasCentralAccess
+      : Boolean(scope.facultyId && dummyRoomTarget.facultyId === scope.facultyId);
+  if (!inScope) {
+    await logSecurityAudit({
+      actorId: actor.id,
+      action: "ACCESS_DENIED",
+      entityType: "TimetableMigrationReview",
+      entityId: item.id,
+      scopeSummary: `${actor.role}:${scope.facultyId ?? "none"}`,
+      reason: "Out-of-scope timetable migration review",
+    });
+    return { ok: false as const, status: 404, message: "Migration item not found." };
+  }
+
   const hasPermission =
     canManageRoomRegister(actor, dummyRoomTarget) ||
     canReviewMigration(actor, item.facultyId, item.unitId);

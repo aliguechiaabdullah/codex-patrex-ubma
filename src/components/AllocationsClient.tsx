@@ -321,20 +321,22 @@ export function AllocationsClient({
         subtitle="M2 / W1 — Préparation A3 en brouillon, partage hebdomadaire d'amphithéâtres et publication N2."
         leading={<Layers className="w-6 h-6 text-[#B91C1C]" aria-hidden="true" />}
         actions={
-          <div className="flex flex-wrap gap-2">
-            <a
-              href={`${exportUrlBase}&format=pdf`}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white border border-[#CBD2DC] text-xs font-semibold text-[#111827] hover:bg-[#F9FAFB]"
-            >
-              <Download className="w-3.5 h-3.5" /> D-05 PDF
-            </a>
-            <a
-              href={`${exportUrlBase}&format=csv`}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white border border-[#CBD2DC] text-xs font-semibold text-[#111827] hover:bg-[#F9FAFB]"
-            >
-              <Download className="w-3.5 h-3.5" /> D-05 CSV
-            </a>
-          </div>
+          userRole === "FACULTY" || userRole === "FACULTY_ROOM_MANAGER" || userRole === "RECTORATE" ? (
+            <div className="flex flex-wrap gap-2">
+              <a
+                href={`${exportUrlBase}&format=pdf`}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white border border-[#CBD2DC] text-xs font-semibold text-[#111827] hover:bg-[#F9FAFB]"
+              >
+                <Download className="w-3.5 h-3.5" /> D-05 PDF
+              </a>
+              <a
+                href={`${exportUrlBase}&format=csv`}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white border border-[#CBD2DC] text-xs font-semibold text-[#111827] hover:bg-[#F9FAFB]"
+              >
+                <Download className="w-3.5 h-3.5" /> D-05 CSV
+              </a>
+            </div>
+          ) : null
         }
       />
 

@@ -25,6 +25,7 @@ import {
   type AlternativeSlot,
 } from "./reservations";
 import { dispatchUnavailabilityWebhook } from "./jobs";
+import { logSecurityAudit, resolveUserScope } from "../policy";
 
 export function generateTicketNumber(): string {
   const rand = crypto.randomBytes(3).toString("hex").toUpperCase();
@@ -162,7 +163,7 @@ export async function createMaintenanceTicket(
       ...(room.ownerScope === "RECTORATE"
         ? { unit: { type: "RECTORATE" } }
         : room.facultyId
-          ? { unit: { facultyId: room.facultyId } }
+          ? { unit: { facultyId: room.facultyId, type: { not: "RECTORATE" } } }
           : {}),
     },
     select: { id: true },
@@ -176,9 +177,9 @@ export async function createMaintenanceTicket(
         titleFr: `Nouveau signalement ${ticket.ticketNumber} — ${room.code}`,
         titleEn: `New fault report ${ticket.ticketNumber} — ${room.code}`,
         titleAr: `بلاغ عطل جديد ${ticket.ticketNumber} — ${room.code}`,
-        bodyFr: `${reporter.fullName} a signalé une anomalie (${input.urgency}, SLA ${slaHours}h) : ${input.description}`,
-        bodyEn: `${reporter.fullName} reported an issue (${input.urgency}, SLA ${slaHours}h): ${input.description}`,
-        bodyAr: `أبلغ ${reporter.fullName} عن عطل (${input.urgency}، المهلة ${slaHours} ساعة): ${input.description}`,
+        bodyFr: `Anomalie signalée (${input.urgency}, SLA ${slaHours}h) : ${input.description}`,
+        bodyEn: `Issue reported (${input.urgency}, SLA ${slaHours}h): ${input.description}`,
+        bodyAr: `تم الإبلاغ عن عطل (${input.urgency}، المهلة ${slaHours} ساعة): ${input.description}`,
         linkUrl: `/maintenance/${ticket.id}`,
       })
     )
@@ -259,6 +260,23 @@ export async function scheduleMaintenanceTicket(
       return { ok: false, status: 404, message: "Ticket not found" };
     }
 
+    const scope = await resolveUserScope(actor);
+    const inScope =
+      ticket.room.ownerScope === "RECTORATE"
+        ? scope.hasCentralAccess
+        : Boolean(scope.facultyId && ticket.room.facultyId === scope.facultyId);
+    if (!inScope) {
+      await logSecurityAudit({
+        actorId: actor.id,
+        action: "ACCESS_DENIED",
+        entityType: "MaintenanceSchedule",
+        entityId: ticket.id,
+        scopeSummary: `${actor.role}:${scope.facultyId ?? "none"}`,
+        reason: "Out-of-scope ticket scheduling attempt",
+      });
+      return { ok: false, status: 404, message: "Ticket not found" };
+    }
+
     if (!canScheduleMaintenance(actor, ticket.room)) {
       return { ok: false, status: 403, messageKey: "errors.forbidden" };
     }
@@ -270,6 +288,7 @@ export async function scheduleMaintenanceTicket(
       });
       if (
         !agent ||
+        !agent.isActive ||
         agent.role !== "MAINTENANCE_AGENT" ||
         (ticket.room.ownerScope !== "RECTORATE" &&
           ticket.room.facultyId &&
@@ -512,6 +531,25 @@ export async function transitionMaintenanceTicket(
       return { ok: false, status: 404, message: "Ticket not found" };
     }
 
+    const scope = await resolveUserScope(actor);
+    const inScope =
+      actor.role === "MAINTENANCE_AGENT"
+        ? ticket.assignedAgentId === actor.id
+        : ticket.room.ownerScope === "RECTORATE"
+          ? scope.hasCentralAccess
+          : Boolean(scope.facultyId && ticket.room.facultyId === scope.facultyId);
+    if (!inScope) {
+      await logSecurityAudit({
+        actorId: actor.id,
+        action: "ACCESS_DENIED",
+        entityType: "MaintenanceTransition",
+        entityId: ticket.id,
+        scopeSummary: `${actor.role}:${scope.facultyId ?? "none"}`,
+        reason: "Out-of-scope or unassigned ticket transition",
+      });
+      return { ok: false, status: 404, message: "Ticket not found" };
+    }
+
     const allowed =
       input.status === "IN_PROGRESS" || input.status === "ACCEPTED" || input.status === "CLOSED"
         ? canExecuteMaintenance(actor, ticket.room)
@@ -636,6 +674,22 @@ export async function decideR7Quote(
     include: { room: true },
   });
   if (!ticket) {
+    return { ok: false, status: 404, message: "Ticket not found" };
+  }
+  const scope = await resolveUserScope(actor);
+  const inScope =
+    ticket.room.ownerScope === "RECTORATE"
+      ? scope.hasCentralAccess
+      : Boolean(scope.facultyId && ticket.room.facultyId === scope.facultyId);
+  if (!inScope) {
+    await logSecurityAudit({
+      actorId: actor.id,
+      action: "ACCESS_DENIED",
+      entityType: "R7QuoteDecision",
+      entityId: ticket.id,
+      scopeSummary: `${actor.role}:${scope.facultyId ?? "none"}`,
+      reason: "Out-of-scope R7 quote decision",
+    });
     return { ok: false, status: 404, message: "Ticket not found" };
   }
   if (!canApproveR7Quote(actor, ticket.room)) {

@@ -1,6 +1,6 @@
+import { notFound } from "next/navigation";
 import { AuthenticatedPage, requireAuthenticatedUser } from "@/components/AuthenticatedPage";
 import { ReservationDetailClient } from "@/components/ReservationDetailClient";
-import { AccessDeniedCard } from "@/components/AccessDeniedCard";
 import { prisma } from "@/lib/prisma";
 import { canReadReservation } from "@/lib/permissions";
 
@@ -15,6 +15,7 @@ export default async function ReservationDetailPage({ params }: { params: Promis
       status: true,
       room: {
         select: {
+          ownerScope: true,
           facultyId: true,
           responsibleUnitId: true,
           responsibleStaffId: true,
@@ -23,11 +24,13 @@ export default async function ReservationDetailPage({ params }: { params: Promis
     },
   });
 
-  const allowed = reservation ? canReadReservation(user, reservation) : user.role !== "RECTORATE";
+  if (!reservation || !canReadReservation(user, reservation)) {
+    notFound();
+  }
 
   return (
     <AuthenticatedPage user={user}>
-      {allowed ? <ReservationDetailClient reservationId={id} /> : <AccessDeniedCard />}
+      <ReservationDetailClient reservationId={id} />
     </AuthenticatedPage>
   );
 }

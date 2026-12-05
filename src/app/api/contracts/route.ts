@@ -4,6 +4,7 @@ import { ContractFrequency } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 import { canManageContracts, canViewMaintenanceCosts, isWithinRoomScope } from "@/lib/permissions";
+import { PRIVATE_NO_STORE_HEADERS, resolveUserScope, scopedRoomWhere } from "@/lib/policy";
 
 export async function GET() {
   const user = await getSessionUser();
@@ -12,10 +13,8 @@ export async function GET() {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
-  const roomScopeWhere =
-    user.role === "ATS_STAFF"
-      ? { facultyId: user.facultyId || "__none__" }
-      : { responsibleUnitId: user.unitId || "__none__" };
+  const scope = await resolveUserScope(user);
+  const roomScopeWhere = scopedRoomWhere(scope);
 
   const [contracts, rooms, tickets] = await Promise.all([
     prisma.maintenanceContract.findMany({

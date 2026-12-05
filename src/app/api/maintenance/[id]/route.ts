@@ -9,6 +9,13 @@ import {
   canScheduleMaintenance,
   canViewMaintenanceCosts,
 } from "@/lib/permissions";
+import {
+  logSecurityAudit,
+  minimizeMaintenanceTicket,
+  PRIVATE_NO_STORE_HEADERS,
+  resolveUserScope,
+  scopedTicketWhere,
+} from "@/lib/policy";
 import { findCompatibleAlternatives } from "@/lib/services/reservations";
 import { getCampusNow } from "@/lib/clock";
 
@@ -20,8 +27,9 @@ export async function GET(
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   const { id } = await context.params;
-  const ticket = await prisma.maintenanceTicket.findUnique({
-    where: { id },
+  const scope = await resolveUserScope(user);
+  const ticket = await prisma.maintenanceTicket.findFirst({
+    where: { AND: [{ id }, scopedTicketWhere(scope)] },
     include: {
       room: { include: { building: true, responsibleUnit: true } },
       inventoryItem: { select: { id: true, inventoryCode: true, description: true, condition: true } },
@@ -43,34 +51,44 @@ export async function GET(
     },
   });
 
-  if (!ticket) return NextResponse.json({ error: "Ticket not found" }, { status: 404 });
-
-  if (!canReadMaintenanceTicket(user, ticket)) {
-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  if (!ticket || !canReadMaintenanceTicket(user, ticket)) {
+    await logSecurityAudit({
+      actorId: user.id,
+      action: "ACCESS_DENIED",
+      entityType: "MaintenanceTicket",
+      entityId: id,
+      scopeSummary: `${user.role}:${scope.facultyId ?? "none"}`,
+    });
+    return NextResponse.json({ error: "Ticket not found" }, { status: 404 });
   }
 
   const showCosts = canViewMaintenanceCosts(user, ticket.room);
   const canSched = canScheduleMaintenance(user, ticket.room);
   const canExec = canExecuteMaintenance(user, ticket.room);
   const campusNow = await getCampusNow();
+  const canSeeAffectedBookings =
+    user.role !== "STUDENT" && user.role !== "MAINTENANCE_AGENT" && user.role !== "ATS_STAFF";
 
   const [affectedWithAlts, availableAgents] = await Promise.all([
-    Promise.all(
-      ticket.affectedReservations.map(async (res) => {
-        const alternatives = await findCompatibleAlternatives({
-          excludedRoomId: ticket.roomId,
-          startTime: res.startTime,
-          endTime: res.endTime,
-          headcount: res.headcount,
-          requiredEquipment: res.requiredEquipment,
-          usageType: res.usageType,
-          isEmd: res.isEmd,
-          requesterRole: res.requester.role,
-          limit: 3,
-        });
-        return { ...res, alternatives };
-      })
-    ),
+    canSeeAffectedBookings
+      ? Promise.all(
+          ticket.affectedReservations.map(async (res) => {
+            const alternatives = await findCompatibleAlternatives({
+              user,
+              excludedRoomId: ticket.roomId,
+              startTime: res.startTime,
+              endTime: res.endTime,
+              headcount: res.headcount,
+              requiredEquipment: res.requiredEquipment,
+              usageType: res.usageType,
+              isEmd: res.isEmd,
+              requesterRole: res.requester.role,
+              limit: 3,
+            });
+            return { ...res, alternatives };
+          })
+        )
+      : Promise.resolve([]),
     canSched
       ? prisma.user.findMany({
           where: {
@@ -88,8 +106,8 @@ export async function GET(
       : Promise.resolve([]),
   ]);
 
-  return NextResponse.json({
-    ticket: {
+  const minimizedTicket = minimizeMaintenanceTicket(
+    {
       ...ticket,
       quoteAmount: showCosts ? ticket.quoteAmount : null,
       actualCost: showCosts ? ticket.actualCost : null,
@@ -97,14 +115,22 @@ export async function GET(
       r7DecisionNote: showCosts ? ticket.r7DecisionNote : null,
       affectedReservations: affectedWithAlts,
     },
-    availableAgents,
-    campusNow: campusNow.toISOString(),
-    permissions: {
-      canManage: canManageMaintenance(user, ticket.room),
-      canSchedule: canSched,
-      canExecute: canExec,
-      canViewCosts: showCosts,
-      canDecideR7: canApproveR7Quote(user, ticket.room),
+    scope
+  );
+
+  return NextResponse.json(
+    {
+      ticket: minimizedTicket,
+      availableAgents,
+      campusNow: campusNow.toISOString(),
+      permissions: {
+        canManage: canManageMaintenance(user, ticket.room),
+        canSchedule: canSched,
+        canExecute: canExec,
+        canViewCosts: showCosts,
+        canDecideR7: canApproveR7Quote(user, ticket.room),
+      },
     },
-  });
+    { headers: PRIVATE_NO_STORE_HEADERS }
+  );
 }

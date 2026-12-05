@@ -9,13 +9,14 @@ export async function GET() {
   if (!canViewProperty(user)) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
   const isRectorate = user.role === "RECTORATE";
+  const isMaintMgr = user.role === "MAINTENANCE_MANAGER";
   const facultyFilter = isRectorate
-    ? {}
+    ? { id: "__none__" }
     : user.facultyId
       ? { id: user.facultyId }
       : { id: "__none__" };
 
-  const [universities, centralBuildings, plans, conditionReports] = await Promise.all([
+  const [universities, centralBuildings, plans, conditionReportsRaw] = await Promise.all([
     prisma.university.findMany({
       include: {
         faculties: {
@@ -76,11 +77,16 @@ export async function GET() {
       : Promise.resolve([]),
     prisma.propertyPlan.findMany({
       where: isRectorate
-        ? {}
+        ? {
+            OR: [
+              { building: { ownerScope: "RECTORATE" } },
+              { room: { ownerScope: "RECTORATE" } },
+            ],
+          }
         : {
             OR: [
-              { building: { facultyId: user.facultyId || "__none__" } },
-              { room: { facultyId: user.facultyId || "__none__" } },
+              { building: { ownerScope: "FACULTY", facultyId: user.facultyId || "__none__" } },
+              { room: { ownerScope: "FACULTY", facultyId: user.facultyId || "__none__" } },
             ],
           },
       include: {
@@ -90,7 +96,7 @@ export async function GET() {
       orderBy: { createdAt: "desc" },
     }),
     prisma.conditionReport.findMany({
-      where: isRectorate ? {} : { facultyId: user.facultyId || "__none__" },
+      where: isRectorate ? { facultyId: "__none__" } : { facultyId: user.facultyId || "__none__" },
       include: {
         faculty: { select: { name: true, code: true } },
         findings: {
@@ -105,11 +111,34 @@ export async function GET() {
     }),
   ]);
 
+  const sanitizedUniversities = isMaintMgr
+    ? universities.map((u) => ({
+        ...u,
+        faculties: u.faculties.map((f) => ({
+          ...f,
+          buildings: f.buildings.map((b) => ({
+            ...b,
+            blocks: b.blocks.map((bl) => ({
+              ...bl,
+              floors: bl.floors.map((fl) => ({
+                ...fl,
+                rooms: fl.rooms.map((rm) => ({
+                  ...rm,
+                  estimatedValue: undefined,
+                  hourlyRateDzd: undefined,
+                })),
+              })),
+            })),
+          })),
+        })),
+      }))
+    : universities;
+
   return NextResponse.json({
-    universities,
+    universities: sanitizedUniversities,
     centralBuildings,
     plans,
-    conditionReports,
+    conditionReports: conditionReportsRaw,
     canManage: canManageProperty(user),
   });
 }

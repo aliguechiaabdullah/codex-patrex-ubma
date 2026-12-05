@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { ArrowDown, ArrowUp, Calendar, Clock, Play, Settings, Webhook } from "lucide-react";
+import { ArrowDown, ArrowUp, Calendar, Clock, Play, Settings, ShieldCheck, Users, Webhook } from "lucide-react";
 import { useI18n } from "./I18nProvider";
 import {
   AlertBanner,
@@ -30,6 +30,26 @@ interface SettingsData {
   underusedThresholdPercent: number;
   demoClockOffsetHours: number;
   webhookUrl: string | null;
+  allowTeacherCentralEventBooking?: boolean;
+  allowTeacherLabRoomAccess?: boolean;
+  allowR6EventCrossScope?: boolean;
+  smallGroupPrivacyThreshold?: number;
+}
+
+interface MembershipUserRow {
+  id: string;
+  fullName: string;
+  email: string;
+  role: string;
+  units?: Array<{ unitId: string; unitCode: string; unitName: string }>;
+}
+
+interface MembershipReportData {
+  missingActiveMembershipCount: number;
+  missingActiveMembership: MembershipUserRow[];
+  multiDepartmentCount: number;
+  multiDepartmentUsers: MembershipUserRow[];
+  assignableUnits: Array<{ id: string; code: string; name: string; facultyId: string | null }>;
 }
 
 interface AcademicEntry {
@@ -71,11 +91,14 @@ export function SettingsClient() {
   const [newCalType, setNewCalType] = useState("HOLIDAY");
   const [newCalStart, setNewCalStart] = useState("");
   const [newCalEnd, setNewCalEnd] = useState("");
+  const [membershipReport, setMembershipReport] = useState<MembershipReportData | null>(null);
+  const [assignUnitByUser, setAssignUnitByUser] = useState<Record<string, string>>({});
 
   const loadAll = useCallback(async () => {
-    const [setRes, calRes] = await Promise.all([
+    const [setRes, calRes, memRes] = await Promise.all([
       fetch("/api/settings"),
       fetch("/api/calendar/academic"),
+      fetch("/api/policy/memberships"),
     ]);
     if (setRes.ok) {
       const sd = await setRes.json();
@@ -89,6 +112,10 @@ export function SettingsClient() {
       setDerogations(cd.derogations || []);
       setCanGrantDerog(Boolean(cd.canGrantDerogation));
       setCanManageCal(Boolean(cd.canManageCalendar));
+    }
+    if (memRes.ok) {
+      const md = await memRes.json();
+      setMembershipReport(md);
     }
   }, []);
 
@@ -422,6 +449,94 @@ export function SettingsClient() {
             </div>
           </div>
 
+          <div className="p-4 rounded-xl bg-[#F8FAFC] border border-[#E2E5EA] space-y-3">
+            <div className="flex items-center gap-2 font-bold text-[#111827] text-sm">
+              <ShieldCheck className="w-4 h-4 text-[#047857]" />
+              <span>Contrôle d&apos;accès moindre privilège & Exceptions explicites</span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+              <label className="flex items-start gap-2.5 p-2.5 rounded-lg bg-white border border-[#E2E5EA] cursor-pointer">
+                <input
+                  type="checkbox"
+                  disabled={!canEdit}
+                  checked={Boolean(settings.allowTeacherCentralEventBooking)}
+                  onChange={(e) =>
+                    setSettings({ ...settings, allowTeacherCentralEventBooking: e.target.checked })
+                  }
+                  className="mt-0.5"
+                />
+                <span>
+                  <strong className="block text-[#111827]">
+                    Enseignants : événements en locaux centraux
+                  </strong>
+                  <span className="text-[#4B5563]">
+                    Par défaut désactivé (seuls les locaux du département sont réservables).
+                  </span>
+                </span>
+              </label>
+
+              <label className="flex items-start gap-2.5 p-2.5 rounded-lg bg-white border border-[#E2E5EA] cursor-pointer">
+                <input
+                  type="checkbox"
+                  disabled={!canEdit}
+                  checked={Boolean(settings.allowTeacherLabRoomAccess)}
+                  onChange={(e) =>
+                    setSettings({ ...settings, allowTeacherLabRoomAccess: e.target.checked })
+                  }
+                  className="mt-0.5"
+                />
+                <span>
+                  <strong className="block text-[#111827]">
+                    Enseignants : accès aux laboratoires de recherche
+                  </strong>
+                  <span className="text-[#4B5563]">
+                    Par défaut réservé aux directeurs de laboratoire et officiers faculté.
+                  </span>
+                </span>
+              </label>
+
+              <label className="flex items-start gap-2.5 p-2.5 rounded-lg bg-white border border-[#E2E5EA] cursor-pointer">
+                <input
+                  type="checkbox"
+                  disabled={!canEdit}
+                  checked={Boolean(settings.allowR6EventCrossScope)}
+                  onChange={(e) =>
+                    setSettings({ ...settings, allowR6EventCrossScope: e.target.checked })
+                  }
+                  className="mt-0.5"
+                />
+                <span>
+                  <strong className="block text-[#111827]">
+                    R6 Événements : portée inter-départements (faculté)
+                  </strong>
+                  <span className="text-[#4B5563]">
+                    Autorise les événements scientifiques R6 sur les locaux de la même faculté.
+                  </span>
+                </span>
+              </label>
+
+              <div className="p-2.5 rounded-lg bg-white border border-[#E2E5EA]">
+                <label className="block font-bold text-[#111827] mb-1">
+                  Seuil de confidentialité des agrégats (Rectorat)
+                </label>
+                <input
+                  type="number"
+                  min={2}
+                  max={20}
+                  disabled={!canEdit}
+                  value={settings.smallGroupPrivacyThreshold ?? 3}
+                  onChange={(e) =>
+                    setSettings({
+                      ...settings,
+                      smallGroupPrivacyThreshold: Math.max(2, Number(e.target.value) || 3),
+                    })
+                  }
+                  className={`${inputCls} w-28`}
+                />
+              </div>
+            </div>
+          </div>
+
           <div>
             <label className={labelCls}>
               <span className="inline-flex items-center gap-1.5">
@@ -517,6 +632,123 @@ export function SettingsClient() {
           </div>
         )}
       </SurfaceCard>
+
+      {membershipReport && (
+        <SurfaceCard className="p-5 sm:p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Users className="w-5 h-5 text-[#047857]" />
+              <h2 className="text-base font-bold text-[#111827]">
+                Rattachements Départementaux (M2M) & Comptes sans rattachement
+              </h2>
+            </div>
+            <div className="flex gap-2 text-xs font-semibold">
+              <span className="px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-900">
+                Sans département : {membershipReport.missingActiveMembershipCount}
+              </span>
+              <span className="px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-900">
+                Multi-départements : {membershipReport.multiDepartmentCount}
+              </span>
+            </div>
+          </div>
+
+          {membershipReport.missingActiveMembership.length === 0 ? (
+            <div className="text-xs text-[#047857] font-semibold">
+              Tous les comptes périmètre département dans votre espace ont un rattachement actif.
+            </div>
+          ) : (
+            <div className="space-y-2 text-xs">
+              <div className="font-semibold text-[#991B1B]">
+                Comptes à rattacher explicitement (accès strictement restreint tant que vide) :
+              </div>
+              {membershipReport.missingActiveMembership.map((mu) => (
+                <div
+                  key={mu.id}
+                  className="p-3 rounded-xl border border-amber-200 bg-amber-50/40 flex flex-wrap items-center justify-between gap-3"
+                >
+                  <div>
+                    <div className="font-bold text-[#111827]">
+                      {mu.fullName} <span className="text-[#6B7280] font-normal">({mu.role})</span>
+                    </div>
+                    <div className="text-[#4B5563] ltr-code">{mu.email}</div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <select
+                      value={assignUnitByUser[mu.id] || ""}
+                      onChange={(e) =>
+                        setAssignUnitByUser((prev) => ({ ...prev, [mu.id]: e.target.value }))
+                      }
+                      className={`${selectCls} w-52`}
+                    >
+                      <option value="">Choisir un département...</option>
+                      {membershipReport.assignableUnits.map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.code} — {u.name}
+                        </option>
+                      ))}
+                    </select>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="primary"
+                      disabled={!assignUnitByUser[mu.id]}
+                      onClick={async () => {
+                        const unitId = assignUnitByUser[mu.id];
+                        if (!unitId) return;
+                        const res = await fetch("/api/policy/memberships", {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({
+                            userId: mu.id,
+                            unitId,
+                            membershipRole: "TEACHER",
+                            isPrimary: true,
+                          }),
+                        });
+                        if (res.ok) {
+                          setStatusMsg({
+                            tone: "success",
+                            text: `Rattachement activé pour ${mu.fullName}.`,
+                          });
+                          await loadAll();
+                        } else {
+                          const err = await res.json().catch(() => ({}));
+                          setStatusMsg({ tone: "error", text: err.error || "Erreur rattachement" });
+                        }
+                      }}
+                    >
+                      Rattacher
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {membershipReport.multiDepartmentUsers.length > 0 && (
+            <div className="pt-2 border-t border-[#E2E5EA] text-xs space-y-1.5">
+              <div className="font-semibold text-[#111827]">
+                Enseignants / responsables multi-départements :
+              </div>
+              {membershipReport.multiDepartmentUsers.map((mu) => (
+                <div key={mu.id} className="flex flex-wrap items-center justify-between gap-2 text-[#374151]">
+                  <span className="font-medium">{mu.fullName}</span>
+                  <div className="flex flex-wrap gap-1">
+                    {(mu.units || []).map((m) => (
+                      <span
+                        key={m.unitId}
+                        className="px-2 py-0.5 rounded bg-[#F1F3F5] border border-[#E2E5EA] ltr-code"
+                      >
+                        {m.unitCode}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </SurfaceCard>
+      )}
     </div>
   );
 }

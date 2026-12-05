@@ -20,10 +20,26 @@ export async function authenticateApiRequest(
   if (!headerKey) return null;
 
   const keyHash = hashApiKey(headerKey);
+  const now = new Date();
   const client = await prisma.apiClient.findUnique({
     where: { keyHash },
     include: {
-      defaultUser: { include: { unit: { include: { faculty: true } } } },
+      defaultUser: {
+        include: {
+          unit: { include: { faculty: true } },
+          memberships: {
+            where: {
+              isActive: true,
+              AND: [
+                { OR: [{ startDate: null }, { startDate: { lte: now } }] },
+                { OR: [{ endDate: null }, { endDate: { gte: now } }] },
+              ],
+            },
+            include: { unit: { include: { faculty: true } } },
+            orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }],
+          },
+        },
+      },
     },
   });
 
@@ -37,6 +53,25 @@ export async function authenticateApiRequest(
   });
 
   const u = client.defaultUser;
+  const isRectorateUnit = u.role === "RECTORATE" || u.unit?.type === "RECTORATE";
+  const activeMemberships = u.memberships.map((m) => ({
+    id: m.id,
+    unitId: m.unitId,
+    unitCode: m.unit.code,
+    unitName: m.unit.name,
+    unitType: m.unit.type,
+    facultyId: m.unit.facultyId,
+    facultyCode: m.unit.faculty.code,
+    membershipRole: m.membershipRole,
+    isPrimary: m.isPrimary,
+    startDate: m.startDate ? m.startDate.toISOString() : null,
+    endDate: m.endDate ? m.endDate.toISOString() : null,
+  }));
+  const unitIdSet = new Set<string>(activeMemberships.map((m) => m.unitId));
+  if (u.unitId && u.role !== "STUDENT" && !isRectorateUnit) {
+    unitIdSet.add(u.unitId);
+  }
+
   return {
     clientId: client.id,
     systemCode: client.systemCode === "R6" ? "R6" : "R2",
@@ -50,9 +85,11 @@ export async function authenticateApiRequest(
       unitId: u.unitId,
       unitCode: u.unit?.code ?? null,
       unitType: u.unit?.type ?? null,
-      facultyId: u.unit?.facultyId ?? null,
-      facultyCode: u.unit?.faculty.code ?? null,
+      facultyId: isRectorateUnit ? null : (u.unit?.facultyId ?? activeMemberships[0]?.facultyId ?? null),
+      facultyCode: isRectorateUnit ? null : (u.unit?.faculty.code ?? activeMemberships[0]?.facultyCode ?? null),
       locale: u.locale,
+      unitIds: Array.from(unitIdSet),
+      memberships: activeMemberships,
     },
   };
 }

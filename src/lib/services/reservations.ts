@@ -29,6 +29,12 @@ import {
 } from "./calendar";
 import { resolveEffectiveRoomManager } from "./allocations";
 import { getTimetableGridConfig, validateAcademicTimetableInterval } from "./timetable-slots";
+import {
+  canAccessOrBookRoom,
+  logSecurityAudit,
+  resolveUserScope,
+  scopedRoomWhere,
+} from "../policy";
 
 export const CAMPUS_TIMEZONE = "Africa/Algiers";
 
@@ -252,6 +258,7 @@ async function notifyResolvedManagerForRequest(params: {
  */
 export async function findCompatibleAlternatives(params: {
   tx?: Prisma.TransactionClient;
+  user?: SessionUser;
   excludedRoomId: string;
   startTime: Date;
   endTime: Date;
@@ -267,27 +274,46 @@ export async function findCompatibleAlternatives(params: {
   const limit = Math.min(params.limit ?? 3, 5);
   const alternatives: AlternativeSlot[] = [];
   const isExam = params.isEmd || params.usageType === "EXAM";
+  const scope = params.user ? await resolveUserScope(params.user) : null;
+  const scopeWhere = scope ? scopedRoomWhere(scope, { usageType: params.usageType }) : {};
 
   const candidateRooms = await db.room.findMany({
     where: {
-      id: { not: params.excludedRoomId },
-      status: "AVAILABLE",
-      ...(isExam
-        ? { examCapacity: { gte: params.headcount } }
-        : { maxCapacity: { gte: params.headcount } }),
-      ...(params.wheelchairAccess ? { wheelchairAccess: true } : {}),
+      AND: [
+        scopeWhere,
+        {
+          id: { not: params.excludedRoomId },
+          status: "AVAILABLE",
+          ...(isExam
+            ? { examCapacity: { gte: params.headcount } }
+            : { maxCapacity: { gte: params.headcount } }),
+          ...(params.wheelchairAccess ? { wheelchairAccess: true } : {}),
+        },
+      ],
     },
     include: {
       building: { select: { name: true } },
     },
   });
 
-  const compatFiltered = candidateRooms.filter((r) => {
+  const compatFiltered: typeof candidateRooms = [];
+  for (const r of candidateRooms) {
     if (params.usageType && !isRoomTypeCompatible(r.type, params.usageType).ok) {
-      return false;
+      continue;
     }
-    return params.requiredEquipment.every((eq) => r.facilities.includes(eq));
-  });
+    if (!params.requiredEquipment.every((eq) => r.facilities.includes(eq))) {
+      continue;
+    }
+    if (scope) {
+      const check = await canAccessOrBookRoom(scope, r, {
+        usageType: params.usageType,
+        startTime: params.startTime,
+        endTime: params.endTime,
+      });
+      if (!check.allowed) continue;
+    }
+    compatFiltered.push(r);
+  }
 
   const matchingRooms = rankRoomsByCapacityFit(compatFiltered, params.headcount);
 
@@ -444,10 +470,13 @@ export async function createReservation(
   input: CreateReservationInput,
   options?: { isApiClient?: boolean; autoConfirmR2?: boolean }
 ): Promise<ServiceResult<{ reservation: unknown; arbitrationTriggered: boolean }>> {
-  // Idempotency replay cache (AP-03)
+  // Idempotency replay cache (AP-03) — strictly scoped to requesterId
   if (input.idempotencyKey) {
-    const existingIdem = await prisma.reservation.findUnique({
-      where: { idempotencyKey: input.idempotencyKey },
+    const existingIdem = await prisma.reservation.findFirst({
+      where: {
+        idempotencyKey: input.idempotencyKey,
+        requesterId: user.id,
+      },
       include: {
         room: true,
         requester: { select: { id: true, fullName: true, email: true } },
@@ -544,6 +573,26 @@ export async function createReservation(
           code: rolePerm.code || "FORBIDDEN_USAGE_TYPE",
           messageKey: rolePerm.reasonKey || "errors.forbidden",
           message: `RG-09: Role ${user.role} is not allowed to place this booking.`,
+        };
+      }
+
+      // Central Least-Privilege Scope Check (Teacher dept / shared slot / configurable exceptions)
+      const scope = await resolveUserScope(user);
+      const roomScopeCheck = await canAccessOrBookRoom(scope, room, {
+        usageType: input.usageType,
+        startTime: input.startTime,
+        endTime: input.endTime,
+        isApiClient: options?.isApiClient,
+        systemCode:
+          input.sourceSystem === "R6" ? "R6" : input.sourceSystem === "R2" ? "R2" : undefined,
+      });
+      if (!roomScopeCheck.allowed) {
+        return {
+          ok: false,
+          status: 404,
+          code: "ROOM_NOT_FOUND",
+          messageKey: "errors.roomNotFound",
+          message: "Room not found.",
         };
       }
 
@@ -701,6 +750,7 @@ export async function createReservation(
       if (maintenanceOverlap) {
         const alternatives = await findCompatibleAlternatives({
           tx,
+          user,
           excludedRoomId: room.id,
           startTime: input.startTime,
           endTime: input.endTime,
@@ -748,6 +798,7 @@ export async function createReservation(
         if (!incomingHasHigherPriority) {
           const alternatives = await findCompatibleAlternatives({
             tx,
+            user,
             excludedRoomId: room.id,
             startTime: input.startTime,
             endTime: input.endTime,
@@ -988,10 +1039,10 @@ export async function createReservation(
               titleFr: `Conflit prioritaire sur ${payload.existingRef}`,
               titleEn: `Priority conflict on ${payload.existingRef}`,
               titleAr: `تعارض أولوية على الحجز ${payload.existingRef}`,
-              bodyFr: `Une demande prioritaire (${payload.reservation.referenceCode}) a déclenché un arbitrage sur la salle ${payload.roomCode}.`,
-              bodyEn: `A higher-priority request (${payload.reservation.referenceCode}) triggered arbitration on room ${payload.roomCode}.`,
-              bodyAr: `بدأ طلب ذو أولوية أعلى (${payload.reservation.referenceCode}) مسار التحكيم على القاعة ${payload.roomCode}.`,
-              linkUrl: `/reservations/${payload.reservation.id}`,
+              bodyFr: `Une demande prioritaire a déclenché un arbitrage sur votre créneau en salle ${payload.roomCode}.`,
+              bodyEn: `A higher-priority request triggered arbitration for your slot in room ${payload.roomCode}.`,
+              bodyAr: `بدأ طلب ذو أولوية أعلى مسار التحكيم على القاعة ${payload.roomCode}.`,
+              linkUrl: "/reservations",
             })
           : Promise.resolve(),
       ]);
@@ -1042,12 +1093,29 @@ export async function decideReservation(params: {
 }): Promise<ServiceResult<unknown>> {
   try {
     const campusNow = await getCampusNow();
+    const actorScope = await resolveUserScope(params.actor);
     const txResult = await prisma.$transaction(async (tx) => {
       const existing = await tx.reservation.findUnique({
         where: { id: params.reservationId },
         include: { room: true, requester: true },
       });
       if (!existing) {
+        return { ok: false, status: 404, code: "NOT_FOUND", message: "Reservation not found" };
+      }
+      if (
+        !actorScope.hasUniversityWideScope &&
+        existing.room.ownerScope === "FACULTY" &&
+        actorScope.facultyId &&
+        existing.room.facultyId !== actorScope.facultyId
+      ) {
+        await logSecurityAudit({
+          actorId: params.actor.id,
+          action: "ACCESS_DENIED",
+          entityType: "ReservationDecision",
+          entityId: existing.id,
+          scopeSummary: `${params.actor.role}:${actorScope.facultyId ?? "none"}`,
+          reason: "Cross-faculty reservation decision attempt",
+        });
         return { ok: false, status: 404, code: "NOT_FOUND", message: "Reservation not found" };
       }
 
@@ -1179,6 +1247,7 @@ export async function decideReservation(params: {
       if (maintOverlap) {
         const alternatives = await findCompatibleAlternatives({
           tx,
+          user: params.actor,
           excludedRoomId: existing.roomId,
           startTime: existing.startTime,
           endTime: existing.endTime,
@@ -1202,6 +1271,7 @@ export async function decideReservation(params: {
       if (bookingOverlap) {
         const alternatives = await findCompatibleAlternatives({
           tx,
+          user: params.actor,
           excludedRoomId: existing.roomId,
           startTime: existing.startTime,
           endTime: existing.endTime,
@@ -1316,12 +1386,29 @@ export async function resolveArbitration(params: {
   reason?: string;
 }): Promise<ServiceResult<unknown>> {
   const campusNow = await getCampusNow();
+  const actorScope = await resolveUserScope(params.actor);
   const txResult = await prisma.$transaction(async (tx) => {
     const challenging = await tx.reservation.findUnique({
       where: { id: params.challengingReservationId },
       include: { room: true, requester: true },
     });
     if (!challenging || !challenging.arbitrationRequired || challenging.arbitrationStatus !== "PENDING") {
+      return { ok: false, status: 404, code: "ARBITRATION_NOT_FOUND", message: "Pending arbitration not found" };
+    }
+    if (
+      !actorScope.hasUniversityWideScope &&
+      challenging.room.ownerScope === "FACULTY" &&
+      actorScope.facultyId &&
+      challenging.room.facultyId !== actorScope.facultyId
+    ) {
+      await logSecurityAudit({
+        actorId: params.actor.id,
+        action: "ACCESS_DENIED",
+        entityType: "ReservationArbitration",
+        entityId: challenging.id,
+        scopeSummary: `${params.actor.role}:${actorScope.facultyId ?? "none"}`,
+        reason: "Cross-faculty arbitration access attempt",
+      });
       return { ok: false, status: 404, code: "ARBITRATION_NOT_FOUND", message: "Pending arbitration not found" };
     }
 
@@ -1537,6 +1624,7 @@ export interface RecurrenceOccurrenceCheck {
 }
 
 export async function previewWeeklyRecurrence(params: {
+  user?: SessionUser;
   roomId: string;
   startDate: string;
   endDate: string;
@@ -1545,9 +1633,39 @@ export async function previewWeeklyRecurrence(params: {
   usageType?: UsageType;
   isApiClient?: boolean;
   systemCode?: "R2" | "R6";
-}): Promise<{ ok: boolean; ruleId?: string; error?: string; occurrences: RecurrenceOccurrenceCheck[] }> {
+}): Promise<{ ok: boolean; status?: number; ruleId?: string; error?: string; occurrences: RecurrenceOccurrenceCheck[] }> {
   const room = await prisma.room.findUnique({ where: { id: params.roomId } });
-  if (!room) return { ok: false, error: "Room not found", occurrences: [] };
+  if (!room) return { ok: false, status: 404, error: "Room not found", occurrences: [] };
+
+  if (params.user) {
+    const rolePerm = canRequestUsageType(params.user, params.usageType || "REGULAR_CLASS", room, {
+      isApiClient: params.isApiClient,
+    });
+    if (!rolePerm.allowed) {
+      return { ok: false, status: 403, ruleId: "RG-09", error: "Role cannot book", occurrences: [] };
+    }
+    const scope = await resolveUserScope(params.user);
+    const firstStart = parseAlgiersDateTime(params.startDate, params.startTimeStr);
+    const firstEnd = parseAlgiersDateTime(params.startDate, params.endTimeStr);
+    const scopeCheck = await canAccessOrBookRoom(scope, room, {
+      usageType: params.usageType || "REGULAR_CLASS",
+      startTime: Number.isNaN(firstStart.getTime()) ? undefined : firstStart,
+      endTime: Number.isNaN(firstEnd.getTime()) ? undefined : firstEnd,
+      isApiClient: params.isApiClient,
+      systemCode: params.systemCode,
+    });
+    if (!scopeCheck.allowed) {
+      await logSecurityAudit({
+        actorId: params.user.id,
+        action: "ACCESS_DENIED",
+        entityType: "RoomRecurrencePreview",
+        entityId: room.id,
+        scopeSummary: `${params.user.role}:${scope.facultyId ?? "none"}`,
+        reason: scopeCheck.reason,
+      });
+      return { ok: false, status: 404, error: "Room not found", occurrences: [] };
+    }
+  }
 
   const startDay = parseAlgiersDateTime(params.startDate, "00:00");
   const endDay = parseAlgiersDateTime(params.endDate, "00:00");
@@ -1724,6 +1842,7 @@ export async function createWeeklyRecurrence(
       where: {
         action: "SERIES_IDEMPOTENCY_SNAPSHOT",
         entityId: params.idempotencyKey,
+        actorId: user.id,
       },
     });
     if (cached?.details) {
@@ -1750,6 +1869,29 @@ export async function createWeeklyRecurrence(
   });
   if (!rolePerm.allowed) {
     return { ok: false, status: 403, ruleId: "RG-09", messageKey: rolePerm.reasonKey };
+  }
+
+  const scope = await resolveUserScope(user);
+  const firstStart = parseAlgiersDateTime(params.startDate, params.startTimeStr);
+  const firstEnd = parseAlgiersDateTime(params.startDate, params.endTimeStr);
+  const scopeCheck = await canAccessOrBookRoom(scope, room, {
+    usageType: params.usageType,
+    startTime: Number.isNaN(firstStart.getTime()) ? undefined : firstStart,
+    endTime: Number.isNaN(firstEnd.getTime()) ? undefined : firstEnd,
+    isApiClient: options?.isApiClient,
+    systemCode:
+      options?.sourceSystem === "R6" ? "R6" : options?.sourceSystem === "R2" ? "R2" : undefined,
+  });
+  if (!scopeCheck.allowed) {
+    await logSecurityAudit({
+      actorId: user.id,
+      action: "ACCESS_DENIED",
+      entityType: "RoomRecurrence",
+      entityId: room.id,
+      scopeSummary: `${user.role}:${scope.facultyId ?? "none"}`,
+      reason: scopeCheck.reason,
+    });
+    return { ok: false, status: 404, messageKey: "errors.roomNotFound" };
   }
 
   const typeCompat = isRoomTypeCompatible(room.type, params.usageType);
@@ -1955,6 +2097,7 @@ export async function importR2Attendance(
   }>
 ) {
   const now = await getCampusNow();
+  const scope = await resolveUserScope(actor);
   let updatedCount = 0;
   const skipped: string[] = [];
 
@@ -1969,10 +2112,36 @@ export async function importR2Attendance(
       continue;
     }
 
-    const res = await prisma.reservation.findUnique({ where });
+    const res = await prisma.reservation.findUnique({
+      where,
+      include: { room: { select: { ownerScope: true, facultyId: true, responsibleUnitId: true } } },
+    });
     if (!res) {
       skipped.push(rec.referenceCode || rec.reservationId || "Unknown");
       continue;
+    }
+
+    if (!scope.hasUniversityWideScope) {
+      const inFacultyScope =
+        res.room.ownerScope === "RECTORATE"
+          ? scope.hasCentralAccess
+          : Boolean(scope.facultyId && res.room.facultyId === scope.facultyId);
+      const inUnitScope =
+        actor.role !== "DEPT_HEAD" ||
+        (res.room.responsibleUnitId !== null &&
+          scope.activeUnitIds.includes(res.room.responsibleUnitId));
+      if (!inFacultyScope || !inUnitScope) {
+        await logSecurityAudit({
+          actorId: actor.id,
+          action: "ACCESS_DENIED",
+          entityType: "R2AttendanceImport",
+          entityId: res.id,
+          scopeSummary: `${actor.role}:${scope.facultyId ?? "none"}`,
+          reason: "Out-of-scope R2 attendance import record",
+        });
+        skipped.push(rec.referenceCode || rec.reservationId || "Unknown");
+        continue;
+      }
     }
 
     const nextStatus: UsageDeclarationStatus = rec.attendanceOpened ? "USED" : "NOT_USED";
